@@ -7,6 +7,7 @@ const game = new Chess();
 let history = [game.fen()];
 let moveHistory = [];
 let cursor = 0;
+let historyStartFen = START_FEN;
 let selected = null;
 let legalTargets = [];
 let annotations = [];
@@ -29,7 +30,10 @@ let dragStartX = 0;
 let dragStartY = 0;
 let suppressNextClick = false;
 let rightStart = null;
-let rightMoved = false;
+let rightPointerId = null;
+let rightColor = null;
+let activeAnnotation = null;
+let annotationSequence = 0;
 let toastTimer;
 
 const pieceChars = { w:{k:"♔",q:"♕",r:"♖",b:"♗",n:"♘",p:"♙"}, b:{k:"♚",q:"♛",r:"♜",b:"♝",n:"♞",p:"♟"} };
@@ -45,6 +49,7 @@ const showToast = (message) => {
 
 function renderBoard() {
   boardEl.innerHTML = "";
+  boardEl.closest(".board-column")?.classList.toggle("orientation-flipped",flipped);
   const displayRows = Array.from({length:8},(_,i)=>flipped?7-i:i);
   const displayCols = Array.from({length:8},(_,i)=>flipped?7-i:i);
   const legalMoves = selected ? game.moves({square:selected, verbose:true}) : [];
@@ -74,7 +79,6 @@ function renderBoard() {
     }
     el.addEventListener("click",onSquareClick);
     el.addEventListener("pointerdown",onPointerDown);
-    el.addEventListener("contextmenu",e=>e.preventDefault());
     boardEl.appendChild(el);
   }
   drawAnnotations();
@@ -109,9 +113,22 @@ function highlightLegalMoves(sq) {
 }
 
 function onPointerDown(e) {
-  if(e.button===0)suppressNextClick=false;
+  if(e.button===0) {
+    suppressNextClick=false;
+    if(annotations.length) {
+      annotations=[];
+      drawAnnotations();
+    }
+  }
   if(e.button===2) {
-    e.preventDefault(); rightStart=e.currentTarget.dataset.square; rightMoved=false; return;
+    e.preventDefault();
+    rightStart=e.currentTarget.dataset.square;
+    rightPointerId=e.pointerId;
+    rightColor=e.altKey?(e.shiftKey?"#e68f00":"#003088"):(e.shiftKey?"#882020":"#15781B");
+    activeAnnotation={from:rightStart,to:rightStart,type:"square",color:rightColor,preview:true};
+    drawAnnotationPreview();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    return;
   }
   if(e.button!==0)return;
   const sq=e.currentTarget.dataset.square, piece=game.get(sq);
@@ -136,6 +153,11 @@ function onPointerDown(e) {
   e.currentTarget.setPointerCapture(e.pointerId);
 }
 document.addEventListener("pointermove",e=>{
+  if(rightStart && rightPointerId===e.pointerId) {
+    const to=squareAtPoint(e.clientX,e.clientY);
+    activeAnnotation=to?{from:rightStart,to,type:to===rightStart?"square":"arrow",color:rightColor,preview:true}:null;
+    drawAnnotationPreview();
+  }
   if(dragFrom && dragPointerId===e.pointerId && dragGhost) {
     if(Math.hypot(e.clientX-dragStartX,e.clientY-dragStartY)>5) {
       dragSource?.classList.add("drag-source-hidden");
@@ -146,16 +168,25 @@ document.addEventListener("pointermove",e=>{
   }
 });
 document.addEventListener("pointerup",e=>{
-  if(rightStart) {
-    const target=document.elementFromPoint(e.clientX,e.clientY)?.closest(".square"),end=target?.dataset.square||rightStart;
-    if(end!==rightStart) {
-      const idx=annotations.findIndex(a=>a.type==="arrow"&&a.from===rightStart&&a.to===end);
-      if(idx>=0)annotations.splice(idx,1);else annotations.push({from:rightStart,to:end,color:e.shiftKey?"#e45b66":"#174b35",type:"arrow"});
-    } else {
-      const idx=annotations.findIndex(a=>a.type==="square"&&a.from===end);
-      if(idx>=0)annotations.splice(idx,1);else annotations.push({from:end,to:end,color:e.shiftKey?"#e45b66":"#174b35",type:"square"});
+  if(rightStart && rightPointerId===e.pointerId) {
+    const from=rightStart,to=squareAtPoint(e.clientX,e.clientY);
+    const type=to===from?"square":"arrow";
+    if(to) {
+      const existing=annotations.findIndex(a=>a.type===type&&a.from===from&&a.to===to&&a.color===rightColor);
+      if(existing>=0)annotations.splice(existing,1);
+      else {
+        const annotation={id:++annotationSequence,from,to,type,color:rightColor};
+        annotations.push(annotation);
+        drawAnnotations();
+        requestAnimationFrame(()=>{
+          const mark=boardEl.querySelector(`[data-annotation-id="${annotation.id}"]`);
+          mark?.classList.add("annotation-enter");
+          setTimeout(()=>mark?.classList.remove("annotation-enter"),180);
+        });
+      }
     }
-    rightMoved=true;rightStart=null;renderBoard();
+    rightStart=null;rightPointerId=null;rightColor=null;activeAnnotation=null;
+    drawAnnotations();
   }
   if(dragFrom && dragPointerId===e.pointerId) {
     const from=dragFrom,target=document.elementFromPoint(e.clientX,e.clientY)?.closest(".square"),to=target?.dataset.square,moved=dragMoved,wasSelected=dragWasSelected;
@@ -179,6 +210,12 @@ function clearPieceDrag() {
   document.body.classList.remove("dragging-piece");
 }
 document.addEventListener("pointercancel",clearPieceDrag);
+document.addEventListener("pointercancel",e=>{
+  if(rightPointerId!==e.pointerId)return;
+  rightStart=null;rightPointerId=null;rightColor=null;activeAnnotation=null;
+  drawAnnotations();
+});
+boardEl.addEventListener("contextmenu",e=>e.preventDefault());
 
 function animatePieceMove(from,to) {
   const fromEl=boardEl.querySelector(`[data-square="${from}"]`),toEl=boardEl.querySelector(`[data-square="${to}"]`),img=toEl?.querySelector(".piece");
@@ -209,7 +246,7 @@ function restoreAt(index) {
   annotations=[];
   selected=null;
   cursor=Math.max(0,Math.min(index,history.length-1));
-  game.load(START_FEN);
+  game.load(historyStartFen);
   for (const san of moveHistory.slice(0,cursor)) {
     try { game.move(san); } catch (err) { console.error("Could not replay move:",san,err); }
   }
@@ -220,6 +257,42 @@ function restoreAt(index) {
   renderBoard();
   requestAnalysis();
 }
+function toggleBoardOrientation() {
+  flipped=!flipped;
+  renderBoard();
+}
+function importPgn(text) {
+  const imported=new Chess();
+  try {
+    imported.loadPgn(text);
+    const importedMoves=imported.history({verbose:true});
+    const startFen=imported.header().FEN||START_FEN;
+    const replay=new Chess(startFen),nextHistory=[replay.fen()],nextMoveHistory=[];
+    for(const move of importedMoves) {
+      const applied=replay.move({from:move.from,to:move.to,promotion:move.promotion});
+      if(!applied)throw new Error("Invalid PGN move");
+      nextHistory.push(replay.fen());
+      nextMoveHistory.push(applied.san);
+    }
+    historyStartFen=startFen;
+    game.load(startFen);
+    for(const san of nextMoveHistory)game.move(san);
+    history=nextHistory;
+    moveHistory=nextMoveHistory;
+    cursor=moveHistory.length;
+    lastMove=importedMoves.length?{from:importedMoves.at(-1).from,to:importedMoves.at(-1).to}:null;
+    selected=null;
+    annotations=[];
+    $("pgnError").textContent="";
+    $("pgnDialog").close();
+    renderBoard();
+    requestAnalysis();
+    return true;
+  } catch {
+    $("pgnError").textContent="Couldn't read that PGN. Check the game text and try again.";
+    return false;
+  }
+}
 function navigateHistory(key) {
   if (key==="ArrowLeft") restoreAt(Math.max(cursor-1,0)); // previous move
   else if (key==="ArrowRight") restoreAt(Math.min(cursor+1,history.length-1)); // next move
@@ -227,15 +300,20 @@ function navigateHistory(key) {
   else if (key==="ArrowDown") restoreAt(history.length-1); // end of current branch
 }
 document.addEventListener("keydown",e=>{
-  if (!["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key)) return;
   const tag=e.target?.tagName?.toLowerCase();
   if (tag==="input" || tag==="textarea" || tag==="select" || e.target?.isContentEditable) return;
+  if(e.key.toLowerCase()==="f") {
+    e.preventDefault();
+    toggleBoardOrientation();
+    return;
+  }
+  if (!["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key)) return;
   e.preventDefault();
   navigateHistory(e.key);
 });
 
 function updateMoveList() {
-  const moves=moveHistory.slice(0,cursor);
+  const moves=moveHistory;
   $("moveCount").textContent=`${moves.length} ${moves.length===1?"move":"moves"}`;
   if (!moves.length) {$("moveList").innerHTML='<p class="empty-state">Make a move to start your analysis.</p>';return;}
   const wrap=document.createElement("div");
@@ -260,25 +338,59 @@ function drawAnnotations() {
   boardEl.querySelector(".annotation-layer")?.remove();
   const ns="http://www.w3.org/2000/svg",svg=document.createElementNS(ns,"svg");
   svg.setAttribute("class","annotation-layer");svg.setAttribute("viewBox","0 0 800 800");svg.setAttribute("preserveAspectRatio","none");
-  const center=square=>{let {row,col}=coords(square);if(flipped){row=7-row;col=7-col;}return{x:col*100+50,y:row*100+50};};
-  annotations.forEach(a=>{
-    if(a.type==="square"){
-      const p=center(a.from),ring=document.createElementNS(ns,"circle");
-      ring.setAttribute("cx",p.x);ring.setAttribute("cy",p.y);ring.setAttribute("r","39");
-      ring.setAttribute("fill","none");ring.setAttribute("stroke",a.color);
-      ring.setAttribute("stroke-width","9");ring.setAttribute("opacity",".78");svg.appendChild(ring);return;
-    }
-    const p1=center(a.from),p2=center(a.to),dx=p2.x-p1.x,dy=p2.y-p1.y,len=Math.hypot(dx,dy);
-    if(!len)return;
-    const ux=dx/len,uy=dy/len,px=-uy,py=ux,tipX=p2.x-ux*13,tipY=p2.y-uy*13,baseX=tipX-ux*34,baseY=tipY-uy*34;
-    const line=document.createElementNS(ns,"line");
-    line.setAttribute("x1",p1.x);line.setAttribute("y1",p1.y);line.setAttribute("x2",baseX);line.setAttribute("y2",baseY);
-    line.setAttribute("stroke",a.color);line.setAttribute("stroke-width","11");line.setAttribute("stroke-linecap","round");line.setAttribute("opacity",".82");svg.appendChild(line);
-    const head=document.createElementNS(ns,"polygon");
-    head.setAttribute("points",`${tipX},${tipY} ${baseX+px*19},${baseY+py*19} ${baseX-px*19},${baseY-py*19}`);
-    head.setAttribute("fill",a.color);head.setAttribute("opacity",".9");svg.appendChild(head);
-  });
+  annotations.forEach(annotation=>drawAnnotationShape(svg,annotation,false));
+  if(activeAnnotation)drawAnnotationShape(svg,activeAnnotation,true);
   boardEl.appendChild(svg);
+}
+function drawAnnotationPreview() {
+  const svg=boardEl.querySelector(".annotation-layer");
+  if(!svg)return;
+  svg.querySelector(".annotation-preview")?.remove();
+  if(activeAnnotation)drawAnnotationShape(svg,activeAnnotation,true);
+}
+function drawAnnotationShape(svg,annotation,isPreview) {
+  const ns="http://www.w3.org/2000/svg";
+  const center=square=>{
+    let {row,col}=coords(square);
+    if(flipped){row=7-row;col=7-col;}
+    return{x:col*100+50,y:row*100+50};
+  };
+  const group=document.createElementNS(ns,"g");
+  group.setAttribute("class",isPreview?"annotation-mark annotation-preview":"annotation-mark");
+  group.setAttribute("opacity",isPreview?".52":".8");
+  if(annotation.id)group.dataset.annotationId=annotation.id;
+  if(annotation.type==="square") {
+    const point=center(annotation.from),ring=document.createElementNS(ns,"circle");
+    ring.setAttribute("cx",point.x);ring.setAttribute("cy",point.y);ring.setAttribute("r","46");
+    ring.setAttribute("fill","none");ring.setAttribute("stroke",annotation.color);ring.setAttribute("stroke-width","6");
+    group.appendChild(ring);
+  } else {
+    const start=center(annotation.from),end=center(annotation.to);
+    const dx=end.x-start.x,dy=end.y-start.y,length=Math.hypot(dx,dy);
+    if(!length)return;
+    const ux=dx/length,uy=dy/length,px=-uy,py=ux;
+    const shaftStartX=start.x+ux*18,shaftStartY=start.y+uy*18;
+    const tipX=end.x-ux*25,tipY=end.y-uy*25;
+    const baseX=tipX-ux*31,baseY=tipY-uy*31;
+    const shaft=document.createElementNS(ns,"line");
+    shaft.setAttribute("x1",shaftStartX);shaft.setAttribute("y1",shaftStartY);
+    shaft.setAttribute("x2",baseX);shaft.setAttribute("y2",baseY);
+    shaft.setAttribute("stroke",annotation.color);shaft.setAttribute("stroke-width","17");shaft.setAttribute("stroke-linecap","round");
+    const head=document.createElementNS(ns,"polygon");
+    head.setAttribute("points",`${tipX},${tipY} ${baseX+px*23},${baseY+py*23} ${baseX-px*23},${baseY-py*23}`);
+    head.setAttribute("fill",annotation.color);
+    group.append(shaft,head);
+  }
+  svg.appendChild(group);
+}
+function squareAtPoint(clientX,clientY) {
+  const rect=boardEl.getBoundingClientRect();
+  if(clientX<rect.left||clientX>=rect.right||clientY<rect.top||clientY>=rect.bottom)return null;
+  const displayCol=Math.floor((clientX-rect.left)/rect.width*8);
+  const displayRow=Math.floor((clientY-rect.top)/rect.height*8);
+  const row=flipped?7-displayRow:displayRow;
+  const col=flipped?7-displayCol:displayCol;
+  return squareName(row,col);
 }
 function initEngine() {
   try {
@@ -342,8 +454,11 @@ function uciLineToSan(list) {
 
 $("undoBtn").addEventListener("click",()=>{if(cursor>0)restoreAt(cursor-1);});
 $("redoBtn").addEventListener("click",()=>{if(cursor<history.length-1)restoreAt(cursor+1);});
-$("resetBtn").addEventListener("click",()=>{game.reset();history=[game.fen()];cursor=0;lastMove=null;annotations=[];selected=null;renderBoard();requestAnalysis();});
-$("flipBtn").addEventListener("click",()=>{flipped=!flipped;renderBoard();});
+$("resetBtn").addEventListener("click",()=>{game.reset();historyStartFen=START_FEN;history=[game.fen()];moveHistory=[];cursor=0;lastMove=null;annotations=[];selected=null;renderBoard();requestAnalysis();});
+$("flipBtn").addEventListener("click",toggleBoardOrientation);
+$("pastePgnBtn").addEventListener("click",()=>{$("pgnError").textContent="";$("pgnDialog").showModal();$("pgnInput").focus();});
+$("pgnCancelBtn").addEventListener("click",()=>$("pgnDialog").close());
+$("pgnForm").addEventListener("submit",e=>{e.preventDefault();importPgn($("pgnInput").value.trim());});
 $("clearMarksBtn").addEventListener("click",()=>{annotations=[];renderBoard();});
 $("copyFenBtn").addEventListener("click",async()=>{try{await navigator.clipboard.writeText(game.fen());showToast("FEN copied.");}catch{showToast("Clipboard access unavailable.");}});
 $("depthRange").addEventListener("input",e=>$("depthValue").textContent=e.target.value);

@@ -4,10 +4,12 @@ A lightweight vanilla HTML/CSS/JS chess analysis board with:
 - Consistent locally bundled SVG chess pieces
 - Legal chess moves and move history (chess.js)
 - Click-to-move and drag-to-move
-- Left-click an annotated square/arrow endpoint to remove its annotation
-- Right-click square highlights
-- Right-drag arrows; Shift + right-click draws red annotations
+- Left-click the board to clear annotations
+- Right-click a square to toggle a circle; right-drag between squares to toggle an arrow
+- Annotation colors: green by default, Shift for red, Alt for blue, Shift + Alt for orange
 - Flip board, undo/redo, reset, FEN copy
+- Press `F` or use the flip button to swap board orientation and player rows
+- Paste PGN to load a game with move-by-move undo and redo
 - Stockfish 19 Lite single-threaded WebAssembly analysis in a Web Worker
 
 ## 1. Add Stockfish 19 Lite

@@ -36,8 +36,9 @@
         <button id="redoBtn" class="tool-button" disabled>↷ <span>Redo</span></button>
         <button id="clearMarksBtn" class="tool-button">⌫ <span>Clear marks</span></button>
         <button id="copyFenBtn" class="tool-button">▣ <span>Copy FEN</span></button>
+        <button id="pastePgnBtn" class="tool-button">⇥ <span>Paste PGN</span></button>
       </div>
-      <p class="board-hint">Left-click or drag to move · Right-click a square to highlight · Right-drag to draw an arrow · Shift + right-click for red</p>
+      <p class="board-hint">F flips board and player sides · Paste PGN to load a game</p>
     </section>
 
     <aside class="analysis-panel">
@@ -64,6 +65,20 @@
       <footer>Chess Coach · A local-first chess analysis project</footer>
     </aside>
   </main>
+  <dialog id="pgnDialog" class="pgn-dialog">
+    <form id="pgnForm" method="dialog">
+      <div class="pgn-dialog-heading">
+        <div><span class="eyebrow">GAME IMPORT</span><h2>Paste PGN</h2></div>
+      </div>
+      <label for="pgnInput">Portable Game Notation</label>
+      <textarea id="pgnInput" required spellcheck="false" placeholder="[Event &quot;Casual Game&quot;]\n\n1. e4 e5 2. Nf3 Nc6 *"></textarea>
+      <p id="pgnError" class="pgn-error" role="alert"></p>
+      <div class="pgn-dialog-actions">
+        <button id="pgnCancelBtn" class="tool-button" type="button">Cancel</button>
+        <button class="primary-button" type="submit">Load game</button>
+      </div>
+    </form>
+  </dialog>
   <div id="toast" class="toast" role="status"></div>
   <script type="module" src="script.js"></script>
 </body>
