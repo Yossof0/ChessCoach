@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#111827">
+  <title>Chess Coach — Analysis Board</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#"><span class="brand-mark">♞</span><span>chess<span class="brand-accent">coach</span></span></a>
+    <div class="top-actions">
+      <span class="engine-pill"><i id="engineDot"></i><span id="engineStatus">Engine not loaded</span></span>
+      <button class="icon-button" id="flipBtn" title="Flip board" aria-label="Flip board">⇅</button>
+      <button class="icon-button" id="resetBtn" title="New game" aria-label="New game">↻</button>
+    </div>
+  </header>
+
+  <main class="app">
+    <section class="board-column">
+      <div class="player-row opponent">
+        <div class="avatar">♟</div><div class="player-info"><strong>Black</strong><span id="blackCaptured">Analysis board</span></div>
+        <span class="player-tag">BLACK</span>
+      </div>
+      <div class="board-shell">
+        <div class="eval-track"><div id="evalFill" class="eval-fill"></div><span id="evalText">0.0</span></div>
+        <div id="board" class="board" role="grid" aria-label="Chessboard"></div>
+      </div>
+      <div class="player-row you">
+        <div class="avatar white-avatar">♙</div><div class="player-info"><strong>White</strong><span id="whiteCaptured">Your position</span></div>
+        <span class="player-tag">WHITE</span>
+      </div>
+      <div class="board-tools">
+        <button id="undoBtn" class="tool-button" disabled>↶ <span>Undo</span></button>
+        <button id="redoBtn" class="tool-button" disabled>↷ <span>Redo</span></button>
+        <button id="clearMarksBtn" class="tool-button">⌫ <span>Clear marks</span></button>
+        <button id="copyFenBtn" class="tool-button">▣ <span>Copy FEN</span></button>
+      </div>
+      <p class="board-hint">Left-click or drag to move · Right-click a square to highlight · Right-drag to draw an arrow · Shift + right-click for red</p>
+    </section>
+
+    <aside class="analysis-panel">
+      <div class="panel-heading"><div><span class="eyebrow">YOUR POSITION</span><h1>Analysis</h1></div><span class="live-badge"><i></i> LOCAL</span></div>
+      <div class="tabs"><button class="tab active">ENGINE</button><button class="tab" id="movesTab">MOVES</button></div>
+      <section class="engine-card">
+        <div class="engine-card-head"><span>Stockfish 19 Lite</span><span id="depthLabel">Depth —</span></div>
+        <div class="eval-number" id="bigEval">+0.00</div>
+        <div class="eval-caption" id="evalCaption">Waiting for engine…</div>
+        <div class="best-move-row"><div><span class="eyebrow">BEST MOVE</span><strong id="bestMove">—</strong></div><button id="playBestBtn" class="primary-button" disabled>Play move</button></div>
+        <div id="pvLine" class="pv-line">Principal variation will appear here.</div>
+      </section>
+      <section class="section-block">
+        <div class="section-title"><h2>Move list</h2><span id="moveCount">0 moves</span></div>
+        <div id="moveList" class="move-list"><p class="empty-state">Make a move to start your analysis.</p></div>
+      </section>
+      <section class="section-block controls-block">
+        <div class="section-title"><h2>Engine settings</h2><span class="local-label">Runs in browser</span></div>
+        <label class="setting-label" for="depthRange"><span>Analysis depth</span><strong id="depthValue">12</strong></label>
+        <input id="depthRange" type="range" min="8" max="20" value="12">
+        <button id="analyzeBtn" class="secondary-button">↻ &nbsp; Analyze position</button>
+      </section>
+      <div class="coach-placeholder"><span class="coach-icon">✦</span><div><strong>AI coach coming next</strong><p>We'll turn engine findings into clear explanations and spoken feedback.</p></div></div>
+      <footer>Chess Coach · A local-first chess analysis project</footer>
+    </aside>
+  </main>
+  <div id="toast" class="toast" role="status"></div>
+  <script type="module" src="script.js"></script>
+</body>
+</html>
