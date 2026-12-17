@@ -80,7 +80,13 @@
         <div id="pvLine" class="pv-line">Principal variation will appear here.</div>
       </section>
 
-      <div id="liveFeedback" class="live-feedback" aria-live="polite"></div>
+      <section id="liveFeedback" class="live-feedback" aria-label="Move feedback" aria-live="polite" aria-atomic="true">
+        <span id="lfBadge" class="lf-badge" aria-hidden="true"></span>
+        <div class="lf-text">
+          <div class="lf-heading"><strong id="lfMove"></strong><em id="lfGrade"></em></div>
+          <p id="gradeExplanation" class="lf-explanation"></p>
+        </div>
+      </section>
 
       <section class="section-block moves-block">
         <div class="section-title"><h2>Move list</h2><span id="moveCount">0 moves</span></div>

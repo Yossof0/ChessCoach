@@ -24,6 +24,8 @@ let notationQueue = [];
 let notationCurrent = null;
 let notationGeneration = 0;
 let notationGrades = [];
+const explanationCache=new Map();
+let coachStatusPromise=null;
 let currentBest = null;
 let currentEval = 0;
 let currentDepth = 0;
@@ -416,7 +418,14 @@ function isRetreat(move) {
   if(!move||move.piece==="p")return false;
   return move.color==="w"?Number(move.to[1])<Number(move.from[1]):Number(move.to[1])>Number(move.from[1]);
 }
-function classifyMove({index,move,bestUci,afterBestUci,beforeCp,afterCp,secondCp,afterFen}) {
+function uciToSanFromFen(uci,fen) {
+  if(!uci||uci.length<4)return "";
+  try {
+    const position=new Chess(fen);
+    return position.move({from:uci.slice(0,2),to:uci.slice(2,4),promotion:uci[4]||"q"})?.san||"";
+  } catch { return ""; }
+}
+function classifyMove({index,move,bestUci,afterBestUci,beforeCp,afterCp,beforeMate,afterMate,secondCp,afterFen}) {
   const loss=Math.max(0,expectedPoints(beforeCp)-expectedPoints(afterCp));
   const isBest=bestUci===`${move.from}${move.to}${move.promotion||""}`;
   const onlyMove=secondCp!==null&&expectedPoints(beforeCp)-expectedPoints(secondCp)>=0.15;
@@ -439,7 +448,7 @@ function classifyMove({index,move,bestUci,afterBestUci,beforeCp,afterCp,secondCp
   else if(loss<=GRADE_T.mistake)type="mistake";
   else type="blunder";
   if(inBookChain&&loss<=0.02&&["best","excellent","great"].includes(type))type="book"; // still following theory
-  return {type,loss,scoreCp:afterCp,beforeCp};
+  return {type,loss,scoreCp:afterCp,beforeCp,beforeMate,afterMate,bestMove:uciToSanFromFen(bestUci,history[index])};
 }
 function scheduleMoveGrading(preserveCount=0) {
   reviewMode=false;
@@ -482,8 +491,13 @@ function initNotationEngine() {
         if(depth<notationCurrent.item.depth||line.includes(" lowerbound")||line.includes(" upperbound"))return;
         const cp=line.match(/\bscore cp (-?\d+)/);
         const mate=line.match(/\bscore mate (-?\d+)/);
-        if(cp)notationCurrent.scores[multipv]=Number(cp[1]);
-        else if(mate)notationCurrent.scores[multipv]=Number(mate[1])>0?10000:-10000;
+        if(cp) {
+          notationCurrent.scores[multipv]=Number(cp[1]);
+          delete notationCurrent.mates[multipv];
+        } else if(mate) {
+          notationCurrent.mates[multipv]=Number(mate[1]);
+          notationCurrent.scores[multipv]=Number(mate[1])>0?10000:-10000;
+        }
         const pv=line.match(/\bpv ([a-h][1-8][a-h][1-8][qrbn]?)/);
         if(pv)notationCurrent.pvUci[multipv]=pv[1];
       } else if(line.startsWith("bestmove ")&&notationCurrent) {
@@ -495,14 +509,16 @@ function initNotationEngine() {
         if(notationCurrent.phase==="before") {
           notationCurrent.bestUci=line.split(/\s+/)[1];
           notationCurrent.beforeCp=notationCurrent.scores[1]??0;
+          notationCurrent.beforeMate=notationCurrent.mates[1]??null;
           notationCurrent.secondCp=notationCurrent.scores[2]??null;
           startNotationPosition(notationCurrent.item.afterFen,"after");
         } else {
           const item=notationCurrent.item;
           const afterCp=new Chess(item.afterFen).isCheckmate()?10000:-(notationCurrent.scores[1]??0);
+          const afterMate=notationCurrent.mates[1]===undefined?null:-notationCurrent.mates[1];
           notationCurrent.afterBestUci=notationCurrent.pvUci[1];
           if(item.generation===notationGeneration) {
-            notationGrades[item.index]=classifyMove({index:item.index,move:item.move,bestUci:notationCurrent.bestUci,afterBestUci:notationCurrent.afterBestUci,beforeCp:notationCurrent.beforeCp,afterCp,secondCp:notationCurrent.secondCp,afterFen:item.afterFen});
+            notationGrades[item.index]=classifyMove({index:item.index,move:item.move,bestUci:notationCurrent.bestUci,afterBestUci:notationCurrent.afterBestUci,beforeCp:notationCurrent.beforeCp,afterCp,beforeMate:notationCurrent.beforeMate,afterMate,secondCp:notationCurrent.secondCp,afterFen:item.afterFen});
             updateMoveList();
           }
           notationCurrent=null;
@@ -526,12 +542,13 @@ function processNextNotationJob() {
   while(notationQueue.length&&notationQueue[0].generation!==notationGeneration)notationQueue.shift();
   const item=notationQueue.shift();
   if(!item)return;
-  notationCurrent={item,phase:"before",scores:{},pvUci:{}};
+  notationCurrent={item,phase:"before",scores:{},mates:{},pvUci:{}};
   startNotationPosition(item.beforeFen,"before");
 }
 function startNotationPosition(fen,phase) {
   notationCurrent.phase=phase;
   notationCurrent.scores={};
+  notationCurrent.mates={};
   notationCurrent.pvUci={};
   notationEngine.postMessage(`position fen ${fen}`);
   notationEngine.postMessage(`go depth ${notationCurrent.item.depth}`);
@@ -741,14 +758,68 @@ function renderLiveFeedback() {
   if(!el)return;
   const show=Boolean(feedbackVisible()&&cursor>0&&lastMove);
   el.classList.toggle("show",show);
-  if(!show){el.innerHTML="";el.dataset.key="";return;}
+  if(!show){
+    $("lfBadge").replaceChildren();
+    $("lfMove").textContent="";
+    $("lfGrade").textContent="";
+    $("gradeExplanation").textContent="";
+    el.dataset.key="";
+    return;
+  }
   const index=cursor-1,g=notationGrades[index]||{type:"pending"},key=`${index}|${g.type}`;
   if(el.dataset.key===key)return;
   el.dataset.key=key;
   const label=g.type==="pending"?"Analyzing…":(REVIEW_LABELS[g.type]||"");
-  const sub=g.type==="pending"?"Stockfish is checking this move":g.type==="book"?"Opening theory":g.type==="forced"?"The only legal move":g.loss===undefined?"":`${(g.loss*100).toFixed(1)}% expected points lost`;
   el.style.setProperty("--c",GRADE_COLORS[g.type]||"#65758a");
-  el.innerHTML=`<span class="lf-badge">${badgeSvg(g.type)}</span><span class="lf-text"><strong>${moveHistory[index]} <em>${label}</em></strong><small>${sub}</small></span>`;
+  $("lfBadge").innerHTML=badgeSvg(g.type);
+  $("lfMove").textContent=moveHistory[index];
+  $("lfGrade").textContent=label;
+  if(g.type==="pending") {
+    $("gradeExplanation").textContent="Waiting for Stockfish to finish grading this move…";
+    return;
+  }
+  requestMoveExplanation(index,g,key);
+}
+function getCoachStatus() {
+  if(!coachStatusPromise)coachStatusPromise=fetch("/api/status").then(response=>response.ok?response.json():Promise.reject(new Error("Coach server unavailable.")));
+  return coachStatusPromise;
+}
+async function requestMoveExplanation(index,grade,renderKey) {
+  const beforeFen=history[index],afterFen=history[index+1],move=moveHistory[index];
+  const cacheKey=[beforeFen,afterFen,move,grade.type,grade.bestMove||"",grade.beforeMate??"",grade.afterMate??""].join("|");
+  if(explanationCache.has(cacheKey)) {
+    $("gradeExplanation").textContent=explanationCache.get(cacheKey);
+    return;
+  }
+  const output=$("gradeExplanation");
+  output.textContent="Generating a position-specific explanation…";
+  const stillActive=()=>$("liveFeedback").dataset.key===renderKey;
+  try {
+    const status=await getCoachStatus();
+    if(!stillActive())return;
+    if(!status.configured) {
+      output.textContent="Gemini is ready to connect. Add GEMINI_API_KEY to the project root .env file, then restart the server.";
+      return;
+    }
+    const response=await fetch("/api/explain",{
+      method:"POST",
+      headers:{"content-type":"application/json"},
+      body:JSON.stringify({
+        beforeFen,afterFen,move,grade:grade.type,bestMove:grade.bestMove,
+        beforeScore:grade.beforeCp,afterScore:grade.scoreCp,expectedPointsLoss:grade.loss,
+        beforeMate:grade.beforeMate,afterMate:grade.afterMate
+      })
+    });
+    const result=await response.json();
+    if(!response.ok)throw new Error(result.error||"Gemini could not explain this move.");
+    if(typeof result.text!=="string"||!result.text.trim())throw new Error("Gemini returned an empty explanation.");
+    explanationCache.set(cacheKey,result.text.trim());
+    if(stillActive())output.textContent=result.text.trim();
+  } catch(error) {
+    if(stillActive())output.textContent=error.message.includes("Failed to fetch")
+      ?"Coach server unavailable. Start the app with npm start to enable Gemini explanations."
+      :error.message;
+  }
 }
 function updateReviewButton() {
   const btn=$("reviewBtn");
