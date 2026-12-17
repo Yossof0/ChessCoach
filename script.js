@@ -1,12 +1,19 @@
+// Note 1: chess.js owns the rules so every move, import, and replay uses one legal-move implementation.
 import { Chess } from "https://cdn.jsdelivr.net/npm/chess.js@1.4.0/+esm";
+// Note 2: opening positions are stored as compact hashes to keep opening recognition data separate.
 import { BOOK_POSITIONS, bookHash } from "./book.js";
 
+// Note 3: FEN records the complete starting position, including turn and castling rights.
 const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+// Note 4: Cache important DOM nodes once instead of searching the document on every render.
 const boardEl = document.querySelector("#board");
 const $ = (id) => document.getElementById(id);
+// Note 5: This Chess instance is the live position; history stores snapshots for navigation.
 const game = new Chess();
+// Note 6: Each history entry is a FEN, while moveHistory stores the matching SAN move text.
 let history = [game.fen()];
 let moveHistory = [];
+// Note 7: cursor points to a position, so cursor zero is the starting board before any moves.
 let cursor = 0;
 let historyStartFen = START_FEN;
 let selected = null;
@@ -16,7 +23,6 @@ let flipped = false;
 let lastMove = null;
 let engine = null;
 let engineReady = false;
-let engineBusy = false;
 let pendingSearches = 0;
 let notationEngine = null;
 let notationEngineReady = false;
@@ -24,12 +30,11 @@ let notationQueue = [];
 let notationCurrent = null;
 let notationGeneration = 0;
 let notationGrades = [];
+// Note 8: Cache generated prose by position and grade so revisiting a move does not call Gemini again.
 const explanationCache=new Map();
 let coachStatusPromise=null;
 let currentBest = null;
-let currentEval = 0;
 let currentDepth = 0;
-let searchToken = 0;
 let dragFrom = null;
 let dragPointerId = null;
 let dragGhost = null;
@@ -55,8 +60,10 @@ const badgeInfo={
   mistake:{symbol:"?",label:"Mistake"},blunder:{symbol:"??",label:"Blunder"},pending:{symbol:"…",label:"Analysis pending"},unrated:{symbol:"—",label:"Not analyzed"}
 };
 const files = "abcdefgh";
+// Note 9: Board rows count from the top, while chess ranks count from the bottom.
 const squareName = (row,col) => files[col] + (8-row);
 const coords = (sq) => ({row:8-Number(sq[1]),col:files.indexOf(sq[0])});
+// Note 10: Toast feedback is centralized so transient messages share one timer and display behavior.
 const showToast = (message) => {
   $("toast").textContent = message;
   $("toast").classList.add("show");
@@ -65,50 +72,69 @@ const showToast = (message) => {
 };
 
 function renderBoard() {
+  // Note 11: Rebuilding the grid keeps board appearance derived from game state, not stale DOM state.
   boardEl.innerHTML = "";
+  // Note 12: Orientation is a presentation choice; it does not change the underlying chess position.
   boardEl.closest(".board-column")?.classList.toggle("orientation-flipped",flipped);
+  // Note 13: These display orders let the same board model render from either player's perspective.
   const displayRows = Array.from({length:8},(_,i)=>flipped?7-i:i);
   const displayCols = Array.from({length:8},(_,i)=>flipped?7-i:i);
+  // Note 14: Ask chess.js for legal moves so highlight dots never imply an illegal destination.
   const legalMoves = selected ? game.moves({square:selected, verbose:true}) : [];
   legalTargets = legalMoves.map(m=>m.to);
 
+  // Note 15: Each row and column pair maps one model coordinate to one visible square button.
   for (const row of displayRows) for (const col of displayCols) {
     const sq = squareName(row,col);
     const piece = game.get(sq);
+    // Note 16: Buttons provide built-in keyboard focus and activation for individual board squares.
     const el = document.createElement("button");
     el.type = "button";
     el.className = `square ${(row+col)%2===0?"light":"dark"}`;
+    // Note 17: data-square gives event handlers a stable algebraic square name without parsing labels.
     el.dataset.square = sq;
+    // Note 18: The label makes color and piece information available to assistive technology.
     el.setAttribute("role","gridcell");
     el.setAttribute("aria-label",`${sq}${piece?` ${piece.color==="w"?"white":"black"} ${piece.type}`:""}`);
     if (selected===sq) el.classList.add("selected");
+    // Note 19: Mark both endpoints so the last move stays visible after the board is redrawn.
     if (lastMove && (lastMove.from===sq || lastMove.to===sq)) el.classList.add("last");
+    // Note 20: Capture and quiet-move highlights are separate because they have different meanings.
     if (legalTargets.includes(sq)) el.classList.add(game.get(sq)?"capture":"legal");
+    // Note 21: Coordinates are attached to edge squares only to avoid repeating labels across the grid.
     if ((flipped?row===0:row===7)) { el.classList.add("coord-file"); el.dataset.file=sq[0]; }
     if ((flipped?col===7:col===0)) { el.classList.add("coord-rank"); el.dataset.rank=sq[1]; }
     if (piece) {
+      // Note 22: Piece images are children of square buttons, keeping their position tied to the grid.
       const image = document.createElement("img");
       image.className = `piece ${piece.color==="w"?"white-piece":"black-piece"}`;
+      // Note 23: The asset naming convention combines side and uppercase piece letter.
       image.src = `./pieces/${piece.color}${piece.type.toUpperCase()}.svg`;
+      // Note 24: Alternative text describes the piece without relying on the SVG's visual shape.
       image.alt = `${piece.color==="w"?"White":"Black"} ${piece.type}`;
       image.draggable = false;
       el.appendChild(image);
     }
+    // Note 25: Click supports tap/click play; pointerdown enables the separate drag interaction.
     el.addEventListener("click",onSquareClick);
     el.addEventListener("pointerdown",onPointerDown);
     boardEl.appendChild(el);
   }
   drawAnnotations();
+  // Note 26: Updating dependent panels here keeps board, move list, and review controls synchronized.
   updateMoveList();
   $("undoBtn").disabled = cursor===0;
   $("redoBtn").disabled = cursor>=history.length-1;
 }
 
 function onSquareClick(e) {
+  // Note 27: A drag can also emit a click, so consume that synthetic follow-up exactly once.
   if (suppressNextClick) { suppressNextClick=false; return; }
   const sq=e.currentTarget.dataset.square;
+  // Note 28: Board annotations are cleared by normal play so old analysis marks do not mislead.
   if (annotations.length) { annotations=[]; }
   const piece=game.get(sq);
+  // Note 29: A selected piece moves only to a destination already confirmed as legal.
   if(selected && legalTargets.includes(sq)) { makeMove(selected,sq); return; }
   if(selected===sq) selected=null;
   else if(piece && piece.color===game.turn()) selected=sq;
@@ -117,8 +143,10 @@ function onSquareClick(e) {
 }
 
 function highlightLegalMoves(sq) {
+  // Note 30: Selecting a source square computes legal targets before any visual hints are changed.
   selected=sq;
   legalTargets=game.moves({square:sq,verbose:true}).map(move=>move.to);
+  // Note 31: A Set makes repeated target membership checks constant-time while updating all squares.
   const targets=new Set(legalTargets);
   for(const square of boardEl.querySelectorAll(".square")) {
     const target=square.dataset.square;
@@ -170,28 +198,36 @@ function onPointerDown(e) {
   e.currentTarget.setPointerCapture(e.pointerId);
 }
 document.addEventListener("pointermove",e=>{
+  // Note 32: Pointer IDs prevent one finger or mouse from updating another active gesture.
   if(rightStart && rightPointerId===e.pointerId) {
     const to=squareAtPoint(e.clientX,e.clientY);
+    // Note 33: Preview marks are temporary; the final annotation is committed on pointerup.
     activeAnnotation=to?{from:rightStart,to,type:to===rightStart?"square":"arrow",color:rightColor,preview:true}:null;
     drawAnnotationPreview();
   }
+  // Note 34: A small movement threshold distinguishes a drag from an ordinary click.
   if(dragFrom && dragPointerId===e.pointerId && dragGhost) {
     if(Math.hypot(e.clientX-dragStartX,e.clientY-dragStartY)>5) {
+      // Note 35: Hiding the source avoids showing two copies while the ghost follows the pointer.
       dragSource?.classList.add("drag-source-hidden");
       dragMoved=true;
     }
+    // Note 36: Center the ghost under the pointer using its current rendered size.
     dragGhost.style.left=`${e.clientX-dragGhost.getBoundingClientRect().width/2}px`;
     dragGhost.style.top=`${e.clientY-dragGhost.getBoundingClientRect().height/2}px`;
   }
 });
 document.addEventListener("pointerup",e=>{
+  // Note 37: Right-button completion toggles a stored mark, while pointermove only previews it.
   if(rightStart && rightPointerId===e.pointerId) {
     const from=rightStart,to=squareAtPoint(e.clientX,e.clientY);
     const type=to===from?"square":"arrow";
+    // Note 38: Repeating an identical mark removes it, making annotations easy to toggle off.
     if(to) {
       const existing=annotations.findIndex(a=>a.type===type&&a.from===from&&a.to===to&&a.color===rightColor);
       if(existing>=0)annotations.splice(existing,1);
       else {
+        // Note 39: A stable ID lets the drawing layer animate the specific new annotation.
         const annotation={id:++annotationSequence,from,to,type,color:rightColor};
         annotations.push(annotation);
         drawAnnotations();
@@ -202,14 +238,17 @@ document.addEventListener("pointerup",e=>{
         });
       }
     }
+    // Note 40: Clear gesture state after either a successful mark or a drop outside the board.
     rightStart=null;rightPointerId=null;rightColor=null;activeAnnotation=null;
     drawAnnotations();
   }
+  // Note 41: Drag completion validates against current legal moves before changing the game.
   if(dragFrom && dragPointerId===e.pointerId) {
     const from=dragFrom,target=document.elementFromPoint(e.clientX,e.clientY)?.closest(".square"),to=target?.dataset.square,moved=dragMoved,wasSelected=dragWasSelected;
     clearPieceDrag();
     if(moved) {
       suppressNextClick=true;
+      // Note 42: A legal drop commits a move; dropping on a friendly piece changes selection instead.
       if(to && to!==from && game.moves({square:from,verbose:true}).some(m=>m.to===to))makeMove(from,to);
       else if(to && game.get(to)?.color===game.turn()){selected=to;renderBoard();}
       else renderBoard();
@@ -221,6 +260,7 @@ document.addEventListener("pointerup",e=>{
   }
 });
 function clearPieceDrag() {
+  // Note 43: One cleanup path handles successful drops and pointer cancellation alike.
   dragSource?.classList.remove("drag-source-hidden");
   dragGhost?.remove();
   dragSource=null;dragGhost=null;dragFrom=null;dragPointerId=null;dragMoved=false;dragWasSelected=false;
@@ -235,8 +275,10 @@ document.addEventListener("pointercancel",e=>{
 boardEl.addEventListener("contextmenu",e=>e.preventDefault());
 
 function animatePieceMove(from,to) {
+  // Note 44: Animate only when both squares and the destination image still exist in the DOM.
   const fromEl=boardEl.querySelector(`[data-square="${from}"]`),toEl=boardEl.querySelector(`[data-square="${to}"]`),img=toEl?.querySelector(".piece");
   if(!fromEl||!toEl||!img?.animate)return;
+  // Note 45: The displacement is measured between square centers so the transform starts at the source.
   const a=fromEl.getBoundingClientRect(),b=toEl.getBoundingClientRect();
   const dx=a.left+a.width/2-(b.left+b.width/2),dy=a.top+a.height/2-(b.top+b.height/2);
   img.animate([{transform:`translate(${dx}px,${dy}px) scale(.94)`},{transform:"translate(0,0) scale(1)"}],{duration:190,easing:"cubic-bezier(.2,.8,.2,1)"});
@@ -244,33 +286,42 @@ function animatePieceMove(from,to) {
 
 function makeMove(from,to,promotion="q") {
   try {
+    // Note 46: chess.js is the authority for legality and returns normalized SAN for display.
     const move = game.move({from,to,promotion});
     if (!move) return;
     const preservedMoveCount=cursor;
+    // Note 47: Discard any future branch before appending a move after the user rewound history.
     history = history.slice(0,cursor+1);
     moveHistory = moveHistory.slice(0,cursor);
+    // Note 48: Store the new position and its move at matching indexes for later replay and review.
     history.push(game.fen());
     moveHistory.push(move.san);
     notationGrades=notationGrades.slice(0,cursor);
+    // Note 49: The cursor advances only after the new move and position are both recorded.
     cursor++;
     lastMove={from:move.from,to:move.to};
     selected=null;
     annotations=[];
     renderBoard();
     animatePieceMove(move.from,move.to);
+    // Note 50: Engine analysis and move grading are asynchronous follow-up tasks.
     requestAnalysis();
     scheduleMoveGrading(preservedMoveCount);
   } catch { showToast("That move isn't legal."); }
 }
 function restoreAt(index) {
+  // Note 51: Navigation clears visual annotations because they belong to the previous position.
   annotations=[];
   selected=null;
+  // Note 52: Clamp indexes so keyboard input or a review click cannot select outside stored history.
   cursor=Math.max(0,Math.min(index,history.length-1));
+  // Note 53: Rebuild the rules engine from the saved initial FEN, then replay to the target position.
   game.load(historyStartFen);
   for (const san of moveHistory.slice(0,cursor)) {
     try { game.move(san); } catch (err) { console.error("Could not replay move:",san,err); }
   }
   selected=null;
+  // Note 54: The last-move highlight is derived from replayed chess history rather than cached UI state.
   const verbose=game.history({verbose:true});
   const last=verbose.at(-1);
   lastMove=last?{from:last.from,to:last.to}:null;
@@ -278,22 +329,27 @@ function restoreAt(index) {
   requestAnalysis();
 }
 function toggleBoardOrientation() {
+  // Note 55: Flipping changes only display order; the FEN, side to move, and move history stay intact.
   flipped=!flipped;
   renderBoard();
 }
 function importPgn(text) {
+  // Note 56: Parse into a temporary game first so invalid PGN cannot partially overwrite the live game.
   const imported=new Chess();
   try {
     imported.loadPgn(text);
     const importedMoves=imported.history({verbose:true});
+    // Note 57: PGN can specify a custom starting position; otherwise use the standard chess start.
     const startFen=imported.header().FEN||START_FEN;
     const replay=new Chess(startFen),nextHistory=[replay.fen()],nextMoveHistory=[];
+    // Note 58: Replay normalized moves to build the same FEN/SAN history used by interactive play.
     for(const move of importedMoves) {
       const applied=replay.move({from:move.from,to:move.to,promotion:move.promotion});
       if(!applied)throw new Error("Invalid PGN move");
       nextHistory.push(replay.fen());
       nextMoveHistory.push(applied.san);
     }
+    // Note 59: Commit the parsed game only after the temporary replay succeeds completely.
     historyStartFen=startFen;
     game.load(startFen);
     for(const san of nextMoveHistory)game.move(san);
@@ -304,6 +360,7 @@ function importPgn(text) {
     lastMove=importedMoves.length?{from:importedMoves.at(-1).from,to:importedMoves.at(-1).to}:null;
     selected=null;
     annotations=[];
+    // Note 60: Refresh the UI only after all imported state has been committed together.
     $("pgnError").textContent="";
     $("pgnDialog").close();
     renderBoard();
@@ -311,20 +368,24 @@ function importPgn(text) {
     scheduleMoveGrading();
     return true;
   } catch {
+    // Note 61: A user-friendly parse error avoids exposing parser internals in the dialog.
     $("pgnError").textContent="Couldn't read that PGN. Check the game text and try again.";
     return false;
   }
 }
 function navigateHistory(key) {
+  // Note 62: Keyboard navigation maps arrows to bounded positions in the saved line.
   if (key==="ArrowLeft") restoreAt(Math.max(cursor-1,0)); // previous move
   else if (key==="ArrowRight") restoreAt(Math.min(cursor+1,history.length-1)); // next move
   else if (key==="ArrowUp") restoreAt(0); // start of current branch
   else if (key==="ArrowDown") restoreAt(history.length-1); // end of current branch
 }
 document.addEventListener("keydown",e=>{
+  // Note 63: Do not steal keys while the user is typing into a form or editable element.
   const tag=e.target?.tagName?.toLowerCase();
   if (tag==="input" || tag==="textarea" || tag==="select" || e.target?.isContentEditable) return;
   if(e.key.toLowerCase()==="f") {
+    // Note 64: Prevent the browser's default action before using F as an app shortcut.
     e.preventDefault();
     toggleBoardOrientation();
     return;
@@ -623,7 +684,6 @@ function initEngine() {
       if(line.startsWith("bestmove ")) {
         pendingSearches=Math.max(0,pendingSearches-1);
         if(pendingSearches>0)return; // stale result from a stopped search
-        engineBusy=false;
         const best=line.split(/\s+/)[1];
         currentBest=best && best!=="(none)"?best:null;
         $("bestMove").textContent=currentBest?uciToSan(currentBest):"—";
@@ -636,11 +696,10 @@ function initEngine() {
 }
 function requestAnalysis() {
   if(!engineReady||!engine)return;
-  searchToken++;
   if(pendingSearches>0)engine.postMessage("stop");
   engine.postMessage(`position fen ${game.fen()}`);
   pendingSearches++;
-  engineBusy=true;currentBest=null;currentDepth=0;
+  currentBest=null;currentDepth=0;
   $("bestMove").textContent="Thinking…";$("playBestBtn").disabled=true;
   $("depthLabel").textContent="Depth —";
   engine.postMessage(`go depth ${$("depthRange").value}`);
@@ -655,7 +714,6 @@ function parseEngineInfo(line) {
   currentDepth=depth;
   let score=cp?Number(cp[1])/100:mate?(Number(mate[1])>0?99:-99):0;
   if(game.turn()==="b")score=-score;
-  currentEval=score;
   $("depthLabel").textContent=`Depth ${depth}`;
   $("bigEval").textContent=mate?`M${Math.abs(Number(mate[1]))}`:`${score>=0?"+":""}${score.toFixed(2)}`;
   $("evalCaption").textContent=mate?"Forced mate detected":score>1?"White is better":score< -1?"Black is better":"The position is approximately equal";
@@ -691,7 +749,6 @@ $("playBestBtn").addEventListener("click",()=>{
   const u=currentBest;
   makeMove(u.slice(0,2),u.slice(2,4),u[4]||"q");
 });
-$("movesTab")?.addEventListener("click",()=>$("moveList").scrollIntoView({behavior:"smooth",block:"center"}));
 
 // ---------- Custom SVG badges (chess.com-style) ----------
 const GRADE_COLORS={book:"#b68b73",brilliant:"#31a88d",great:"#7898b7",best:"#82a84e",excellent:"#83ad54",tricky:"#7658b4",good:"#789552",inaccuracy:"#d7ad45",missedWin:"#df8f62",mistake:"#df8f62",blunder:"#db5b57",forced:"#8a93a0",pending:"#65758a",unrated:"#65758a"};

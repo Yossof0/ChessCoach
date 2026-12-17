@@ -34,7 +34,7 @@ Chess Coach is a browser-based board for playing through positions and reviewing
 
 - Node.js 20 or newer.
 - A Gemini API key for move explanations. Board play and Stockfish analysis do not require a key.
-- The Stockfish worker and WebAssembly files in `engine/` (included in this project).
+- The Stockfish worker and WebAssembly files downloaded into `engine/`; see [`engine/README.md`](engine/README.md).
 
 ### Run the app
 
@@ -90,7 +90,7 @@ Then open **http://127.0.0.1:8002**.
 | “Coach server unavailable” | Use the Node app URL and confirm `npm start` is running. Static servers do not implement the coach API. |
 | Gemini is not configured | Check that `GEMINI_API_KEY` is in the project-root `.env`, then restart the server. |
 | Gemini returns an API error | Check the message in the feedback panel for key, model availability, or quota details. |
-| Stockfish does not start | Confirm both engine files are present and from the same Stockfish.js release. |
+| Stockfish does not start | Download both files described in [`engine/README.md`](engine/README.md). They must be from the same release and use the exact expected filenames. |
 
 ```text
 engine/stockfish-19-lite-single.js
