@@ -4,9 +4,6 @@ import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT=resolve(fileURLToPath(new URL(".",import.meta.url)));
-const PORT=Number(process.env.PORT)||8001;
-const HOST=process.env.HOST||"127.0.0.1";
-const MODEL=process.env.GEMINI_MODEL||"gemini-3.5-flash-lite";
 const MIME_TYPES={".css":"text/css; charset=utf-8",".html":"text/html; charset=utf-8",".js":"text/javascript; charset=utf-8",".json":"application/json; charset=utf-8",".mjs":"text/javascript; charset=utf-8",".svg":"image/svg+xml",".txt":"text/plain; charset=utf-8",".wasm":"application/wasm"};
 
 async function loadLocalEnv() {
@@ -22,6 +19,11 @@ async function loadLocalEnv() {
     if(error.code!=="ENOENT")throw error;
   }
 }
+
+await loadLocalEnv();
+const PORT=Number(process.env.PORT)||8001;
+const HOST=process.env.HOST||"127.0.0.1";
+const MODEL=process.env.GEMINI_MODEL||"gemini-3.5-flash-lite";
 
 function sendJson(response,status,payload) {
   response.writeHead(status,{"content-type":"application/json; charset=utf-8","cache-control":"no-store"});
@@ -109,7 +111,6 @@ async function serveStatic(pathname,response) {
   }
 }
 
-await loadLocalEnv();
 const server=createServer(async(request,response)=>{
   const url=new URL(request.url,"http://localhost");
   if(url.pathname==="/api/status"&&request.method==="GET") {
