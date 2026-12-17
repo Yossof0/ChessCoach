@@ -1,84 +1,104 @@
-# Chess Coach
+<div align="center">
 
-A browser-based chess analysis board. Play through positions, review Stockfish move grades, and get concise natural-language explanations from Gemini Flash.
+# ♞ Chess Coach
 
-Copyright (C) 2026 Chess Coach contributors.
+**See the position. Understand the move.**
+
+A local-first chess analysis board combining Stockfish move review with Gemini-powered explanations.
+
+![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-43853d?style=flat-square&logo=node.js&logoColor=white)
+![Stockfish 19](https://img.shields.io/badge/Engine-Stockfish%2019-222?style=flat-square)
+![Gemini Flash](https://img.shields.io/badge/Coach-Gemini%20Flash-4285F4?style=flat-square)
+![GPL-3.0-only](https://img.shields.io/badge/Code-GPL--3.0--only-blue?style=flat-square)
+
+[Get started](#get-started) · [Features](#features) · [Controls](#controls) · [Troubleshooting](#troubleshooting)
+
+</div>
+
+## Overview
+
+Chess Coach is a browser-based board for playing through positions and reviewing games. Stockfish supplies evaluations, candidate lines, and move grades; Gemini turns the position and engine analysis into a short, plain-language explanation.
 
 ## Features
 
-- Legal chess moves, click or drag to move, move history, undo/redo, and board flip.
-- Import games with PGN; copy the current position as FEN.
-- Draw colored arrows and square marks for analysis.
-- Live Stockfish evaluation, principal variation, best move, and configurable analysis depth.
-- Move-by-move grades and game review with estimated accuracy.
-- Gemini explanations grounded in the move, before/after positions, Stockfish grade, and engine analysis.
-- Gemini API key stays in the local Node server environment; it is not sent to browser code.
+- **Board analysis:** legal moves, live evaluation, principal variation, best move, and adjustable engine depth.
+- **Move review:** move grades, expected accuracy, and a game-review summary.
+- **AI explanations:** position-aware coaching text generated from the move, board state, grade, and Stockfish analysis.
+- **Game tools:** import PGN, copy FEN, undo and redo, and navigate the move list.
+- **Board annotations:** mark squares and draw arrows in multiple colors.
+- **Local-first setup:** the board and Stockfish run locally; the Gemini key stays on the local server.
 
-## Requirements
+## Get started
+
+### Requirements
 
 - Node.js 20 or newer.
-- A Gemini API key for natural-language explanations. The board and Stockfish analysis can run without one.
-- Stockfish 19 Lite single-threaded worker files in `engine/` if they are not already present.
+- A Gemini API key for move explanations. Board play and Stockfish analysis do not require a key.
+- The Stockfish worker and WebAssembly files in `engine/` (included in this project).
 
-## Run locally
-
-From the project directory:
+### Run the app
 
 ```sh
 npm start
 ```
 
-Open [http://127.0.0.1:8001](http://127.0.0.1:8001). Use the Node server rather than opening `index.html` directly or serving it with Python; the `/api/` routes used by the Gemini coach are provided by `server.mjs`.
+Open **http://127.0.0.1:8001**.
 
-If port 8001 is occupied, choose another port:
+### Configure Gemini
+
+Copy `.env.example` to `.env` in the project root and add your API key:
+
+```dotenv
+GEMINI_API_KEY=your_key_here
+```
+
+Restart the server after changing `.env`. The default model is `gemini-3.5-flash-lite`; set `GEMINI_MODEL` in `.env` to use another supported model.
+
+> [!IMPORTANT]
+> Keep `.env` private. Never put your API key in browser code or commit it to source control. `.env` is ignored by git.
+
+> [!NOTE]
+> Run the app with `npm start`, not by opening `index.html` directly or using a static server such as Python's `http.server`. The Node server provides the `/api/` routes used by Gemini.
+
+If the default port is busy, choose another one:
 
 ```sh
 PORT=8002 npm start
 ```
 
-Then open `http://127.0.0.1:8002`.
+Then open **http://127.0.0.1:8002**.
 
-## Configure Gemini
+## Controls
 
-1. Copy `.env.example` to `.env` in the project root.
-2. Set `GEMINI_API_KEY` in `.env` to your key.
-3. Restart the server after changing `.env`.
-
-The default model is `gemini-3.5-flash-lite`. Set `GEMINI_MODEL` in `.env` to override it. `.env` is ignored by git; never put the key in `script.js`, `.env.example`, or a committed file. The local server binds to `127.0.0.1` by default.
-
-The app sends the current move, board positions, grade, and Stockfish analysis to the Gemini API to generate an explanation. Review Google’s Gemini API terms and privacy documentation before using it with sensitive game data.
-
-## Using the board
-
-- Select a piece and destination, or drag a piece to a legal square.
-- Use Undo, Redo, New game, and Flip board in the toolbar. Press `F` to flip.
-- Right-click a square to mark it; right-drag between squares to draw an arrow. Use `Shift` or `Alt` to change annotation color.
-- Use Paste PGN to load a game. Select a move in the move list to jump to that position.
-- Navigate move history with the arrow keys: Left/Right for previous/next move, Up/Down for the start/end of the line.
-- Use the analysis-depth slider and Analyze button to change or rerun analysis.
-- Toggle Live move feedback to show or hide the current move grade and explanation.
+| Action | How |
+| --- | --- |
+| Move a piece | Click a piece, then a legal destination; or drag it |
+| Undo / redo | Use the board toolbar |
+| Flip the board | Press `F` or use the flip button |
+| Navigate the line | Left/Right for previous/next; Up/Down for start/end |
+| Draw an arrow | Right-drag between squares |
+| Mark a square | Right-click it |
+| Change annotation color | Hold `Shift` or `Alt` while marking |
+| Load a game | Choose **Paste PGN** |
+| Copy the position | Choose **Copy FEN** |
+| Adjust analysis | Change the depth slider, then choose **Analyze** |
 
 ## Troubleshooting
 
-- **Coach server unavailable:** Open the app at the Node server URL (`http://127.0.0.1:8001`) and run `npm start`. A Python static server and `file://` pages do not provide the Gemini API routes.
-- **Gemini says it is not configured:** Confirm `GEMINI_API_KEY` is in the project-root `.env`, then restart `npm start`.
-- **Gemini rejects the request:** Read the specific provider error shown in the move explanation. It may indicate an invalid key, unavailable model, or quota/billing restriction.
-- **Stockfish does not load:** Confirm both files below exist and came from the same Stockfish.js release.
+| Symptom | Check |
+| --- | --- |
+| “Coach server unavailable” | Use the Node app URL and confirm `npm start` is running. Static servers do not implement the coach API. |
+| Gemini is not configured | Check that `GEMINI_API_KEY` is in the project-root `.env`, then restart the server. |
+| Gemini returns an API error | Check the message in the feedback panel for key, model availability, or quota details. |
+| Stockfish does not start | Confirm both engine files are present and from the same Stockfish.js release. |
 
 ```text
 engine/stockfish-19-lite-single.js
 engine/stockfish-19-lite-single.wasm
 ```
 
-## Project license
+## Project notes
 
-Original Chess Coach project code is licensed under **GNU GPL-3.0-only**; see [`LICENSE`](LICENSE). Third-party components and data retain their own licenses and are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). The root license does not relicense third-party assets.
+Chess Coach uses [Stockfish.js](https://github.com/nmrugg/stockfish.js), [chess.js](https://github.com/jhlywa/chess.js), Lichess opening data, and a Noto chess-symbol font. Their terms and attribution are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The root [LICENSE](LICENSE) applies to original project code; third-party assets retain their own terms.
 
-## Credits
-
-- [Stockfish.js](https://github.com/nmrugg/stockfish.js), Stockfish 19 Lite worker build. GPL-3.0; see the upstream project for source and license details.
-- [chess.js](https://github.com/jhlywa/chess.js), loaded as an ES module from jsDelivr. MIT license.
-- [Lichess chess-openings database](https://github.com/lichess-org/chess-openings), source of the opening-position data identified in `book.js`. CC0.
-- [Noto chess-symbol font](https://github.com/googlefonts/noto-fonts), bundled in `assets/`. OFL-1.1; the license text is in `assets/FONT-LICENSE.txt`.
-- Merida SVG chess pieces in `pieces/`, supplied as free assets by the project owner. The original source, creator, and a separate license were not included with the files; see the rights note in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
-- Gemini Flash API by Google, used at runtime for move explanations. The API is a service dependency, not a bundled project component.
+Gemini receives the move, before/after positions, grade, and Stockfish analysis when an explanation is requested. Avoid sending positions or game data you consider sensitive. Explanations are plain text; text-to-speech is not implemented yet.
