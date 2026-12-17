@@ -10,6 +10,7 @@ A lightweight vanilla HTML/CSS/JS chess analysis board with:
 - Flip board, undo/redo, reset, FEN copy
 - Press `F` or use the flip button to swap board orientation and player rows
 - Paste PGN to load a game with move-by-move undo and redo
+- Engine-reviewed move badges: book, brilliant, great, best, excellent, tricky, good, inaccuracy, missed win, mistake, and blunder
 - Stockfish 19 Lite single-threaded WebAssembly analysis in a Web Worker
 
 ## 1. Add Stockfish 19 Lite
@@ -96,3 +97,9 @@ The board uses the 12 Merida SVG chess-piece assets supplied for this project, s
 - Dragged piece clone is explicitly visible, displayed above the board, and follows the pointer.
 - Clicking the selected piece again toggles legal-move hints off; clicking elsewhere clears selection unless making a legal move.
 - Navigating move history clears annotations.
+
+## Move notations
+- A separate Stockfish worker compares each move with the best line at the selected analysis depth; badges show a pending mark until evaluated.
+- Opening-book badges use the app's built-in set of common opening lines (through the first 14 plies); this is a curated prefix list, not a comprehensive external opening database.
+- Brilliant requires a best-line capture of the moved piece that cannot be immediately recaptured for material equality; score fields are read from Stockfish's MultiPV output.
+- Tricky and missed-win labels still use tactical and position heuristics in addition to the engine's expected-points loss estimate.
