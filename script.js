@@ -391,33 +391,43 @@ document.addEventListener("keydown",e=>{
     return;
   }
   if (!["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key)) return;
+  // Note 65: Prevent page scrolling only for keys that this chessboard deliberately handles.
   e.preventDefault();
   navigateHistory(e.key);
 });
 
 function updateMoveList() {
+  // Note 66: Refresh related feedback widgets before building the visible move notation.
   renderCurrentMoveBadge();
   updateReviewButton();
   const moves=moveHistory;
   $("moveCount").textContent=`${moves.length} ${moves.length===1?"move":"moves"}`;
+  // Note 67: An explicit empty state is clearer than leaving a blank move panel.
   if (!moves.length) {$("moveList").innerHTML='<p class="empty-state">Make a move to start your analysis.</p>';return;}
+  // Note 68: Build a detached wrapper and replace the old list once, reducing partial UI updates.
   const wrap=document.createElement("div");
   const createMoveCell=(san,index)=>{
+    // Note 69: Grades may still be pending, so every move cell has a safe fallback label.
     const grade=notationGrades[index]||{type:"pending"},badge=badgeInfo[grade.type]||badgeInfo.unrated;
     const cell=document.createElement("span");cell.className="move-cell";cell.title=`${badge.label}${grade.loss===undefined?"":` · ${(grade.loss*100).toFixed(1)}% expected-points loss`}`;
+    // Note 70: SAN is plain text; textContent keeps notation from being interpreted as markup.
     const notation=document.createElement("span");notation.className="move-san";notation.textContent=san;
+    // Note 71: SVG markup is generated only by the local fixed glyph table, not by PGN input.
     const marker=document.createElement("span");marker.className=`move-badge grade-${grade.type}`;marker.innerHTML=badgeSvg(grade.type);marker.setAttribute("aria-label",badge.label);
     if(feedbackVisible())cell.append(notation,marker);else{cell.append(notation);cell.removeAttribute("title");}cell.addEventListener("click",()=>restoreAt(index+1));
     return cell;
   };
+  // Note 72: Two plies share one row, matching the familiar white/black move-list layout.
   for(let i=0;i<moves.length;i+=2){
     const row=document.createElement("div");row.className="move-pair";
     const n=document.createElement("span");n.className="move-number";n.textContent=`${i/2+1}.`;
+    // Note 73: Use the move's array index as the navigation target, not its displayed text.
     const w=createMoveCell(moves[i],i);
     const b=moves[i+1]?createMoveCell(moves[i+1],i+1):document.createElement("span");
     if(!moves[i+1])b.className="move-cell";
     row.append(n,w,b);wrap.appendChild(row);
   }
+  // Note 74: replaceChildren swaps the completed list without parsing a large HTML string.
   $("moveList").replaceChildren(wrap);
   const activeIndex=cursor-1;
   const cells=wrap.querySelectorAll(".move-cell");
@@ -427,6 +437,7 @@ function updateMoveList() {
 }
 
 function renderCurrentMoveBadge() {
+  // Note 75: Remove the old badge first so repeated renders never stack duplicate overlays.
   boardEl.querySelector(".piece-notation-badge")?.remove();
   renderLiveFeedback();
   if(!feedbackVisible())return;
@@ -434,35 +445,43 @@ function renderCurrentMoveBadge() {
   const grade=notationGrades[cursor-1]||{type:"pending"};
   const info=badgeInfo[grade.type]||badgeInfo.unrated;
   const destination=boardEl.querySelector(`[data-square="${lastMove.to}"]`);
+  // Note 76: A captured piece leaves no image at the destination, so there is nowhere to anchor a badge.
   if(!destination?.querySelector(".piece"))return;
   const badge=document.createElement("span");
   badge.className=`piece-notation-badge grade-${grade.type}`;
   badge.innerHTML=badgeSvg(grade.type);
   badge.title=info.label;
   badge.setAttribute("role","img");
+  // Note 77: The accessible name communicates grade to users who cannot see the SVG symbol.
   badge.setAttribute("aria-label",info.label);
   destination.appendChild(badge);
 }
 
 const PIECE_VALUES={p:1,n:3,b:3,r:5,q:9,k:0};
 
+// Note 78: Strip trailing annotation symbols so equivalent SAN forms can be compared consistently.
 function normalizedSan(san) { return san.replace(/[+#?!]+$/g,""); }
+// Note 79: A position remains in the opening book only while every preceding position matches.
 function isBookMove(index) {
   for(let i=0;i<=index;i++)if(!BOOK_POSITIONS.has(bookHash(history[i+1])))return false;
   return true;
 }
+// Note 80: A forced move has no legal alternative in the position before that move.
 function isForcedMove(index) {
   return new Chess(history[index]).moves().length===1;
 }
 const GRADE_T={good:0.07,inaccuracy:0.13,mistake:0.30,miss:0.12}; // expected-points loss limits for each label
 const EP_SLOPE=0.4; // label curve; lower = more forgiving (1.6 was far too harsh)
+// Note 81: Convert centipawns to a smooth win-probability-like value before applying grade thresholds.
 function expectedPoints(scoreCp) {
   const pawns=scoreCp/100;
   return 1/(1+Math.exp(-EP_SLOPE*pawns));
 }
 function isSacrifice(move,afterFen,opponentBestUci) {
+  // Note 82: A sacrifice is checked against the opponent's best reply, not guessed from material alone.
   if(!move||move.piece==="k"||!move.to)return false;
   if(!opponentBestUci||opponentBestUci.slice(2,4)!==move.to)return false;
+  // Note 83: Simulate the capture and recaptures on fresh boards to avoid mutating shared game state.
   const after=new Chess(afterFen);
   let capture;
   try { capture=after.move({from:opponentBestUci.slice(0,2),to:opponentBestUci.slice(2,4),promotion:opponentBestUci[4]||"q"}); }
@@ -480,6 +499,7 @@ function isRetreat(move) {
   return move.color==="w"?Number(move.to[1])<Number(move.from[1]):Number(move.to[1])>Number(move.from[1]);
 }
 function uciToSanFromFen(uci,fen) {
+  // Note 84: UCI coordinates need a position to become human-readable SAN notation.
   if(!uci||uci.length<4)return "";
   try {
     const position=new Chess(fen);
@@ -487,16 +507,20 @@ function uciToSanFromFen(uci,fen) {
   } catch { return ""; }
 }
 function classifyMove({index,move,bestUci,afterBestUci,beforeCp,afterCp,beforeMate,afterMate,secondCp,afterFen}) {
+  // Note 85: Grade the change in expected points, so the same centipawn swing is not treated identically everywhere.
   const loss=Math.max(0,expectedPoints(beforeCp)-expectedPoints(afterCp));
   const isBest=bestUci===`${move.from}${move.to}${move.promotion||""}`;
+  // Note 86: MultiPV supplies a runner-up line, helping distinguish a uniquely necessary best move.
   const onlyMove=secondCp!==null&&expectedPoints(beforeCp)-expectedPoints(secondCp)>=0.15;
   const flippedState=(beforeCp<=-50&&afterCp>=-25)||(beforeCp>=-25&&beforeCp<=25&&afterCp>=50);
+  // Note 87: Tactical labels combine engine evaluation with board facts and the previous move's grade.
   const sacrifice=isSacrifice(move,afterFen,afterBestUci);
   const boardAfter=new Chess(afterFen);
   const trickyThreat=sacrifice||(boardAfter.isCheck()&&boardAfter.moves().length<=2);
   const previousWasBad=index>0&&["inaccuracy","mistake","missedWin","blunder"].includes(notationGrades[index-1]?.type);
   const isMiss=loss>0.02&&((previousWasBad&&loss>=GRADE_T.miss)||(beforeCp>=10000&&afterCp<10000));
   const inBookChain=index<16&&notationGrades[index-1]?.type==="book";
+  // Note 88: Ordered conditions give exceptional labels priority over broader loss thresholds.
   let type="good";
   if(loss<=0.02&&sacrifice&&afterCp>=-100&&beforeCp<500)type="brilliant";
   else if(isBest&&(flippedState||onlyMove))type="great";
@@ -508,23 +532,29 @@ function classifyMove({index,move,bestUci,afterBestUci,beforeCp,afterCp,beforeMa
   else if(loss<=GRADE_T.inaccuracy)type="inaccuracy";
   else if(loss<=GRADE_T.mistake)type="mistake";
   else type="blunder";
+  // Note 89: Keep following-theory labels only for accurate moves in an established book sequence.
   if(inBookChain&&loss<=0.02&&["best","excellent","great"].includes(type))type="book"; // still following theory
+  // Note 90: Return raw analysis alongside the label so review and explanation views share one result.
   return {type,loss,scoreCp:afterCp,beforeCp,beforeMate,afterMate,bestMove:uciToSanFromFen(bestUci,history[index])};
 }
 function scheduleMoveGrading(preserveCount=0) {
+  // Note 91: A generation number invalidates late worker replies from an older board history.
   reviewMode=false;
   const generation=++notationGeneration;
   const activeCanBePreserved=notationCurrent&&notationCurrent.item.index<preserveCount;
   if(activeCanBePreserved)notationCurrent.item.generation=generation;
   else if(notationCurrent)notationEngine?.postMessage("stop");
+  // Note 92: Keep work for unchanged earlier moves and discard jobs from the abandoned future branch.
   const preservedQueue=notationQueue.filter(item=>item.index<preserveCount).map(item=>({...item,generation}));
   const queuedIndexes=new Set(preservedQueue.map(item=>item.index));
+  // Note 93: Book and forced labels need no search; only pending moves enter the analysis queue.
   notationGrades=moveHistory.map((_,index)=>{
     if(index<preserveCount&&notationGrades[index])return notationGrades[index];
     return isForcedMove(index)?{type:"forced"}:isBookMove(index)?{type:"book"}:{type:"pending"};
   });
   notationQueue=preservedQueue;
   if(activeCanBePreserved)queuedIndexes.add(notationCurrent.item.index);
+  // Note 94: Each queued job captures its own FEN pair so later board changes cannot alter its input.
   for(let index=0;index<moveHistory.length;index++) {
     if(notationGrades[index].type!=="pending"||queuedIndexes.has(index))continue;
     const before=new Chess(history[index]);
@@ -537,19 +567,23 @@ function scheduleMoveGrading(preserveCount=0) {
 }
 function initNotationEngine() {
   try {
+    // Note 95: A Web Worker runs Stockfish away from the UI thread so search does not freeze board input.
     notationEngine=new Worker("./engine/stockfish-19-lite-single.js");
     notationEngine.onmessage=event=>{
       const line=typeof event.data==="string"?event.data:String(event.data);
       if(line==="uciok") {
+        // Note 96: UCI setup requests two candidate lines before searches begin.
         notationEngine.postMessage("setoption name MultiPV value 2");
         notationEngine.postMessage("isready");
       } else if(line==="readyok") {
         notationEngineReady=true;
         processNextNotationJob();
       } else if(line.startsWith("info ")&&notationCurrent) {
+        // Note 97: Stockfish streams intermediate scores; only scores at the requested depth are retained.
         const depth=Number(line.match(/\bdepth (\d+)/)?.[1]||0);
         const multipv=Number(line.match(/\bmultipv (\d+)/)?.[1]||1);
         if(depth<notationCurrent.item.depth||line.includes(" lowerbound")||line.includes(" upperbound"))return;
+        // Note 98: Centipawns and mate distances use different fields and need separate representations.
         const cp=line.match(/\bscore cp (-?\d+)/);
         const mate=line.match(/\bscore mate (-?\d+)/);
         if(cp) {
@@ -559,26 +593,31 @@ function initNotationEngine() {
           notationCurrent.mates[multipv]=Number(mate[1]);
           notationCurrent.scores[multipv]=Number(mate[1])>0?10000:-10000;
         }
+        // Note 99: The principal variation is UCI, then converted to SAN after the search completes.
         const pv=line.match(/\bpv ([a-h][1-8][a-h][1-8][qrbn]?)/);
         if(pv)notationCurrent.pvUci[multipv]=pv[1];
       } else if(line.startsWith("bestmove ")&&notationCurrent) {
+        // Note 100: Ignore results for a generation that no longer describes the current move list.
         if(notationCurrent.item.generation!==notationGeneration) {
           notationCurrent=null;
           processNextNotationJob();
           return;
         }
         if(notationCurrent.phase==="before") {
+          // Note 101: First search the position before the played move to learn its best alternative.
           notationCurrent.bestUci=line.split(/\s+/)[1];
           notationCurrent.beforeCp=notationCurrent.scores[1]??0;
           notationCurrent.beforeMate=notationCurrent.mates[1]??null;
           notationCurrent.secondCp=notationCurrent.scores[2]??null;
           startNotationPosition(notationCurrent.item.afterFen,"after");
         } else {
+          // Note 102: The second search evaluates the resulting position from the opponent's perspective.
           const item=notationCurrent.item;
           const afterCp=new Chess(item.afterFen).isCheckmate()?10000:-(notationCurrent.scores[1]??0);
           const afterMate=notationCurrent.mates[1]===undefined?null:-notationCurrent.mates[1];
           notationCurrent.afterBestUci=notationCurrent.pvUci[1];
           if(item.generation===notationGeneration) {
+            // Note 103: Publish a grade only after both before/after searches belong to the active history.
             notationGrades[item.index]=classifyMove({index:item.index,move:item.move,bestUci:notationCurrent.bestUci,afterBestUci:notationCurrent.afterBestUci,beforeCp:notationCurrent.beforeCp,afterCp,beforeMate:notationCurrent.beforeMate,afterMate,secondCp:notationCurrent.secondCp,afterFen:item.afterFen});
             updateMoveList();
           }
@@ -588,6 +627,7 @@ function initNotationEngine() {
       }
     };
     notationEngine.onerror=()=>{
+      // Note 104: Mark outstanding work unavailable so the review UI does not wait forever.
       notationEngineReady=false;
       notationGrades=notationGrades.map(grade=>grade.type==="pending"?{type:"unrated"}:grade);
       notationCurrent=null;notationQueue=[];updateMoveList();
@@ -599,6 +639,7 @@ function initNotationEngine() {
   }
 }
 function processNextNotationJob() {
+  // Note 105: This serial queue keeps one search active on the single-thread engine worker.
   if(!notationEngineReady||notationCurrent)return;
   while(notationQueue.length&&notationQueue[0].generation!==notationGeneration)notationQueue.shift();
   const item=notationQueue.shift();
@@ -607,6 +648,7 @@ function processNextNotationJob() {
   startNotationPosition(item.beforeFen,"before");
 }
 function startNotationPosition(fen,phase) {
+  // Note 106: Reset per-search buffers so scores from one position cannot leak into the next.
   notationCurrent.phase=phase;
   notationCurrent.scores={};
   notationCurrent.mates={};
@@ -616,6 +658,7 @@ function startNotationPosition(fen,phase) {
 }
 
 function drawAnnotations() {
+  // Note 107: Replace the overlay as a whole so removed arrows cannot remain visible accidentally.
   boardEl.querySelector(".annotation-layer")?.remove();
   const ns="http://www.w3.org/2000/svg",svg=document.createElementNS(ns,"svg");
   svg.setAttribute("class","annotation-layer");svg.setAttribute("viewBox","0 0 800 800");svg.setAttribute("preserveAspectRatio","none");
@@ -624,14 +667,17 @@ function drawAnnotations() {
   boardEl.appendChild(svg);
 }
 function drawAnnotationPreview() {
+  // Note 108: Keep one temporary preview node, separate from the committed annotation list.
   const svg=boardEl.querySelector(".annotation-layer");
   if(!svg)return;
   svg.querySelector(".annotation-preview")?.remove();
   if(activeAnnotation)drawAnnotationShape(svg,activeAnnotation,true);
 }
 function drawAnnotationShape(svg,annotation,isPreview) {
+  // Note 109: SVG coordinates use an 800-unit viewBox, independent of the board's pixel dimensions.
   const ns="http://www.w3.org/2000/svg";
   const center=square=>{
+    // Note 110: Convert chess coordinates into the currently displayed orientation's SVG grid.
     let {row,col}=coords(square);
     if(flipped){row=7-row;col=7-col;}
     return{x:col*100+50,y:row*100+50};
@@ -641,11 +687,13 @@ function drawAnnotationShape(svg,annotation,isPreview) {
   group.setAttribute("opacity",isPreview?".52":".8");
   if(annotation.id)group.dataset.annotationId=annotation.id;
   if(annotation.type==="square") {
+    // Note 111: Circles encode square highlights; arrows use a shaft and a separately positioned arrowhead.
     const point=center(annotation.from),ring=document.createElementNS(ns,"circle");
     ring.setAttribute("cx",point.x);ring.setAttribute("cy",point.y);ring.setAttribute("r","46");
     ring.setAttribute("fill","none");ring.setAttribute("stroke",annotation.color);ring.setAttribute("stroke-width","6");
     group.appendChild(ring);
   } else {
+    // Note 112: Unit and perpendicular vectors keep arrow geometry correct for any drag direction.
     const start=center(annotation.from),end=center(annotation.to);
     const dx=end.x-start.x,dy=end.y-start.y,length=Math.hypot(dx,dy);
     if(!length)return;
@@ -665,10 +713,12 @@ function drawAnnotationShape(svg,annotation,isPreview) {
   svg.appendChild(group);
 }
 function squareAtPoint(clientX,clientY) {
+  // Note 113: Reject pointer positions outside the board before converting pixels into board cells.
   const rect=boardEl.getBoundingClientRect();
   if(clientX<rect.left||clientX>=rect.right||clientY<rect.top||clientY>=rect.bottom)return null;
   const displayCol=Math.floor((clientX-rect.left)/rect.width*8);
   const displayRow=Math.floor((clientY-rect.top)/rect.height*8);
+  // Note 114: Convert the displayed cell back to model coordinates when the board is flipped.
   const row=flipped?7-displayRow:displayRow;
   const col=flipped?7-displayCol:displayCol;
   return squareName(row,col);
