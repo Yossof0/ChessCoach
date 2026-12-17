@@ -16,6 +16,9 @@ let moveHistory = [];
 // Note 7: cursor points to a position, so cursor zero is the starting board before any moves.
 let cursor = 0;
 let historyStartFen = START_FEN;
+let variations = [{id:"main",label:"Main line",history:[game.fen()],moves:[],grades:[],cursor:0}];
+let activeVariationId = "main";
+let nextVariationNumber = 1;
 let selected = null;
 let legalTargets = [];
 let annotations = [];
@@ -32,7 +35,9 @@ let notationGeneration = 0;
 let notationGrades = [];
 // Note 8: Cache generated prose by position and grade so revisiting a move does not call Gemini again.
 const explanationCache=new Map();
+const openingCache=new Map();
 let coachStatusPromise=null;
+let openingRequestFen="";
 let currentBest = null;
 let currentDepth = 0;
 let dragFrom = null;
@@ -50,6 +55,8 @@ let rightColor = null;
 let activeAnnotation = null;
 let annotationSequence = 0;
 let toastTimer;
+let speakExplanations=false;
+let selectedVoiceURI="";
 
 const pieceChars = { w:{k:"♔",q:"♕",r:"♖",b:"♗",n:"♘",p:"♙"}, b:{k:"♚",q:"♛",r:"♜",b:"♝",n:"♞",p:"♟"} };
 const badgeInfo={
@@ -70,6 +77,88 @@ const showToast = (message) => {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(()=>$("toast").classList.remove("show"),1800);
 };
+
+function saveActiveVariation() {
+  const line=variations.find(item=>item.id===activeVariationId);
+  if(!line)return;
+  line.history=history.slice();
+  line.moves=moveHistory.slice();
+  line.grades=notationGrades.slice();
+  line.cursor=cursor;
+  line.startFen=historyStartFen;
+}
+function renderVariationSelect() {
+  const select=$("variationSelect");
+  if(!select)return;
+  select.replaceChildren(...variations.map(line=>{
+    const option=document.createElement("option");
+    option.value=line.id;
+    option.textContent=line.label;
+    option.selected=line.id===activeVariationId;
+    return option;
+  }));
+}
+function switchVariation(id) {
+  if(id===activeVariationId)return;
+  saveActiveVariation();
+  const line=variations.find(item=>item.id===id);
+  if(!line)return;
+  activeVariationId=line.id;
+  historyStartFen=line.startFen||START_FEN;
+  history=line.history.slice();
+  moveHistory=line.moves.slice();
+  notationGrades=line.grades.slice();
+  cursor=line.cursor;
+  restoreAt(cursor);
+  scheduleMoveGrading(0);
+  updateVariationSelect();
+}
+function forkVariation(move) {
+  saveActiveVariation();
+  const variation={
+    id:`line-${nextVariationNumber}`,
+    label:`Variation ${nextVariationNumber} from move ${Math.max(1,Math.ceil(cursor/2))}`,
+    startFen:historyStartFen,
+    history:history.slice(0,cursor+1),
+    moves:moveHistory.slice(0,cursor),
+    grades:notationGrades.slice(0,cursor),
+    cursor
+  };
+  nextVariationNumber++;
+  variations.push(variation);
+  activeVariationId=variation.id;
+  history=variation.history.slice();
+  moveHistory=variation.moves.slice();
+  notationGrades=variation.grades.slice();
+  renderVariationSelect();
+}
+function speakExplanation(text) {
+  if(!speakExplanations||!text||!("speechSynthesis" in window))return;
+  const utterance=new SpeechSynthesisUtterance(text);
+  const voice=window.speechSynthesis.getVoices().find(item=>item.voiceURI===selectedVoiceURI);
+  if(voice)utterance.voice=voice;
+  window.speechSynthesis.cancel();
+  window.speechSynthesis.speak(utterance);
+}
+function updateOpeningName() {
+  const fen=game.fen(),label=$("openingName");
+  if(!label||openingRequestFen===fen)return;
+  openingRequestFen=fen;
+  label.textContent="Looking up opening...";
+  if(openingCache.has(fen)) {
+    label.textContent=openingCache.get(fen)||"Unclassified position";
+    return;
+  }
+  fetch(`/api/opening?fen=${encodeURIComponent(fen)}`)
+    .then(response=>response.ok?response.json():Promise.reject(new Error("Opening lookup unavailable")))
+    .then(result=>{
+      const name=result.opening?.name?`${result.opening.eco||""} ${result.opening.name}`.trim():"Unclassified position";
+      openingCache.set(fen,name);
+      if(openingCache.size>160)openingCache.delete(openingCache.keys().next().value);
+      if(game.fen()===fen)label.textContent=name;
+    })
+    .catch(()=>{if(game.fen()===fen)label.textContent="Opening lookup unavailable";});
+}
 
 function renderBoard() {
   // Note 11: Rebuilding the grid keeps board appearance derived from game state, not stale DOM state.
@@ -123,6 +212,7 @@ function renderBoard() {
   drawAnnotations();
   // Note 26: Updating dependent panels here keeps board, move list, and review controls synchronized.
   updateMoveList();
+  updateOpeningName();
   $("undoBtn").disabled = cursor===0;
   $("redoBtn").disabled = cursor>=history.length-1;
 }
@@ -158,6 +248,7 @@ function highlightLegalMoves(sq) {
 }
 
 function onPointerDown(e) {
+  // Note 32: Pointer events unify mouse, pen, and touch input behind one interaction path.
   if(e.button===0) {
     suppressNextClick=false;
     if(annotations.length) {
@@ -166,22 +257,27 @@ function onPointerDown(e) {
     }
   }
   if(e.button===2) {
+    // Note 33: Suppress the browser menu so right-button input can create board annotations.
     e.preventDefault();
     rightStart=e.currentTarget.dataset.square;
     rightPointerId=e.pointerId;
     rightColor=e.altKey?(e.shiftKey?"#e68f00":"#003088"):(e.shiftKey?"#882020":"#15781B");
     activeAnnotation={from:rightStart,to:rightStart,type:"square",color:rightColor,preview:true};
     drawAnnotationPreview();
+    // Note 34: Pointer capture keeps the gesture active if the pointer leaves its starting square.
     e.currentTarget.setPointerCapture(e.pointerId);
     return;
   }
   if(e.button!==0)return;
+  // Note 35: Start a piece drag only when the piece belongs to the player whose turn it is.
   const sq=e.currentTarget.dataset.square, piece=game.get(sq);
   if(!piece || piece.color!==game.turn())return;
   e.preventDefault();
+  // Note 36: Remember selection before the gesture so a click without movement can toggle it.
   dragWasSelected=selected===sq;
   dragFrom=sq; dragPointerId=e.pointerId; dragMoved=false; dragStartX=e.clientX; dragStartY=e.clientY;
   document.body.classList.add("dragging-piece");
+  // Note 37: The ghost follows the pointer while the real board keeps its square-based layout.
   const img=e.currentTarget.querySelector(".piece");
   if(img) {
     const r=img.getBoundingClientRect();
@@ -198,36 +294,36 @@ function onPointerDown(e) {
   e.currentTarget.setPointerCapture(e.pointerId);
 }
 document.addEventListener("pointermove",e=>{
-  // Note 32: Pointer IDs prevent one finger or mouse from updating another active gesture.
+  // Note 38: Pointer IDs prevent one finger or mouse from updating another active gesture.
   if(rightStart && rightPointerId===e.pointerId) {
     const to=squareAtPoint(e.clientX,e.clientY);
-    // Note 33: Preview marks are temporary; the final annotation is committed on pointerup.
+    // Note 39: Preview marks are temporary; the final annotation is committed on pointerup.
     activeAnnotation=to?{from:rightStart,to,type:to===rightStart?"square":"arrow",color:rightColor,preview:true}:null;
     drawAnnotationPreview();
   }
-  // Note 34: A small movement threshold distinguishes a drag from an ordinary click.
+  // Note 40: A small movement threshold distinguishes a drag from an ordinary click.
   if(dragFrom && dragPointerId===e.pointerId && dragGhost) {
     if(Math.hypot(e.clientX-dragStartX,e.clientY-dragStartY)>5) {
-      // Note 35: Hiding the source avoids showing two copies while the ghost follows the pointer.
+      // Note 41: Hiding the source avoids showing two copies while the ghost follows the pointer.
       dragSource?.classList.add("drag-source-hidden");
       dragMoved=true;
     }
-    // Note 36: Center the ghost under the pointer using its current rendered size.
+    // Note 42: Center the ghost under the pointer using its current rendered size.
     dragGhost.style.left=`${e.clientX-dragGhost.getBoundingClientRect().width/2}px`;
     dragGhost.style.top=`${e.clientY-dragGhost.getBoundingClientRect().height/2}px`;
   }
 });
 document.addEventListener("pointerup",e=>{
-  // Note 37: Right-button completion toggles a stored mark, while pointermove only previews it.
+  // Note 43: Right-button completion toggles a stored mark, while pointermove only previews it.
   if(rightStart && rightPointerId===e.pointerId) {
     const from=rightStart,to=squareAtPoint(e.clientX,e.clientY);
     const type=to===from?"square":"arrow";
-    // Note 38: Repeating an identical mark removes it, making annotations easy to toggle off.
+    // Note 44: Repeating an identical mark removes it, making annotations easy to toggle off.
     if(to) {
       const existing=annotations.findIndex(a=>a.type===type&&a.from===from&&a.to===to&&a.color===rightColor);
       if(existing>=0)annotations.splice(existing,1);
       else {
-        // Note 39: A stable ID lets the drawing layer animate the specific new annotation.
+        // Note 45: A stable ID lets the drawing layer animate the specific new annotation.
         const annotation={id:++annotationSequence,from,to,type,color:rightColor};
         annotations.push(annotation);
         drawAnnotations();
@@ -238,17 +334,17 @@ document.addEventListener("pointerup",e=>{
         });
       }
     }
-    // Note 40: Clear gesture state after either a successful mark or a drop outside the board.
+    // Note 46: Clear gesture state after either a successful mark or a drop outside the board.
     rightStart=null;rightPointerId=null;rightColor=null;activeAnnotation=null;
     drawAnnotations();
   }
-  // Note 41: Drag completion validates against current legal moves before changing the game.
+  // Note 47: Drag completion validates against current legal moves before changing the game.
   if(dragFrom && dragPointerId===e.pointerId) {
     const from=dragFrom,target=document.elementFromPoint(e.clientX,e.clientY)?.closest(".square"),to=target?.dataset.square,moved=dragMoved,wasSelected=dragWasSelected;
     clearPieceDrag();
     if(moved) {
       suppressNextClick=true;
-      // Note 42: A legal drop commits a move; dropping on a friendly piece changes selection instead.
+      // Note 48: A legal drop commits a move; dropping on a friendly piece changes selection instead.
       if(to && to!==from && game.moves({square:from,verbose:true}).some(m=>m.to===to))makeMove(from,to);
       else if(to && game.get(to)?.color===game.turn()){selected=to;renderBoard();}
       else renderBoard();
@@ -260,7 +356,6 @@ document.addEventListener("pointerup",e=>{
   }
 });
 function clearPieceDrag() {
-  // Note 43: One cleanup path handles successful drops and pointer cancellation alike.
   dragSource?.classList.remove("drag-source-hidden");
   dragGhost?.remove();
   dragSource=null;dragGhost=null;dragFrom=null;dragPointerId=null;dragMoved=false;dragWasSelected=false;
@@ -268,6 +363,7 @@ function clearPieceDrag() {
 }
 document.addEventListener("pointercancel",clearPieceDrag);
 document.addEventListener("pointercancel",e=>{
+  // Note 49: A canceled annotation gesture discards its preview instead of saving a partial mark.
   if(rightPointerId!==e.pointerId)return;
   rightStart=null;rightPointerId=null;rightColor=null;activeAnnotation=null;
   drawAnnotations();
@@ -275,81 +371,88 @@ document.addEventListener("pointercancel",e=>{
 boardEl.addEventListener("contextmenu",e=>e.preventDefault());
 
 function animatePieceMove(from,to) {
-  // Note 44: Animate only when both squares and the destination image still exist in the DOM.
+  // Note 50: Animate only when both squares and the destination image still exist in the DOM.
   const fromEl=boardEl.querySelector(`[data-square="${from}"]`),toEl=boardEl.querySelector(`[data-square="${to}"]`),img=toEl?.querySelector(".piece");
   if(!fromEl||!toEl||!img?.animate)return;
-  // Note 45: The displacement is measured between square centers so the transform starts at the source.
+  // Note 51: The displacement is measured between square centers so the transform starts at the source.
   const a=fromEl.getBoundingClientRect(),b=toEl.getBoundingClientRect();
   const dx=a.left+a.width/2-(b.left+b.width/2),dy=a.top+a.height/2-(b.top+b.height/2);
+  // Note 52: Web Animations creates a temporary transition without adding persistent animation state.
   img.animate([{transform:`translate(${dx}px,${dy}px) scale(.94)`},{transform:"translate(0,0) scale(1)"}],{duration:190,easing:"cubic-bezier(.2,.8,.2,1)"});
 }
 
 function makeMove(from,to,promotion="q") {
   try {
-    // Note 46: chess.js is the authority for legality and returns normalized SAN for display.
+    // Note 53: chess.js is the authority for legality and returns normalized SAN for display.
     const move = game.move({from,to,promotion});
     if (!move) return;
     const preservedMoveCount=cursor;
-    // Note 47: Discard any future branch before appending a move after the user rewound history.
-    history = history.slice(0,cursor+1);
-    moveHistory = moveHistory.slice(0,cursor);
-    // Note 48: Store the new position and its move at matching indexes for later replay and review.
-    history.push(game.fen());
-    moveHistory.push(move.san);
-    notationGrades=notationGrades.slice(0,cursor);
-    // Note 49: The cursor advances only after the new move and position are both recorded.
+    const followsLine=cursor<moveHistory.length&&moveHistory[cursor]===move.san&&history[cursor+1]===game.fen();
+    if(cursor<moveHistory.length&&!followsLine)forkVariation(move);
+    if(!followsLine) {
+      history=history.slice(0,cursor+1);
+      moveHistory=moveHistory.slice(0,cursor);
+      notationGrades=notationGrades.slice(0,cursor);
+      history.push(game.fen());
+      moveHistory.push(move.san);
+    }
+    // Note 56: The cursor advances only after the new move and position are both recorded.
     cursor++;
+    saveActiveVariation();
     lastMove={from:move.from,to:move.to};
     selected=null;
     annotations=[];
     renderBoard();
     animatePieceMove(move.from,move.to);
-    // Note 50: Engine analysis and move grading are asynchronous follow-up tasks.
+    // Note 57: Engine analysis and move grading are asynchronous follow-up tasks.
     requestAnalysis();
     scheduleMoveGrading(preservedMoveCount);
+    updateVariationSelect();
+    updateOpeningName();
   } catch { showToast("That move isn't legal."); }
 }
 function restoreAt(index) {
-  // Note 51: Navigation clears visual annotations because they belong to the previous position.
+  // Note 58: Navigation clears visual annotations because they belong to the previous position.
   annotations=[];
   selected=null;
-  // Note 52: Clamp indexes so keyboard input or a review click cannot select outside stored history.
+  // Note 59: Clamp indexes so keyboard input or a review click cannot select outside stored history.
   cursor=Math.max(0,Math.min(index,history.length-1));
-  // Note 53: Rebuild the rules engine from the saved initial FEN, then replay to the target position.
+  // Note 60: Rebuild the rules engine from the saved initial FEN, then replay to the target position.
   game.load(historyStartFen);
   for (const san of moveHistory.slice(0,cursor)) {
     try { game.move(san); } catch (err) { console.error("Could not replay move:",san,err); }
   }
   selected=null;
-  // Note 54: The last-move highlight is derived from replayed chess history rather than cached UI state.
+  // Note 61: The last-move highlight is derived from replayed chess history rather than cached UI state.
   const verbose=game.history({verbose:true});
   const last=verbose.at(-1);
   lastMove=last?{from:last.from,to:last.to}:null;
+  saveActiveVariation();
   renderBoard();
   requestAnalysis();
 }
 function toggleBoardOrientation() {
-  // Note 55: Flipping changes only display order; the FEN, side to move, and move history stay intact.
+  // Note 62: Flipping changes only display order; the FEN, side to move, and move history stay intact.
   flipped=!flipped;
   renderBoard();
 }
 function importPgn(text) {
-  // Note 56: Parse into a temporary game first so invalid PGN cannot partially overwrite the live game.
+  // Note 63: Parse into a temporary game first so invalid PGN cannot partially overwrite the live game.
   const imported=new Chess();
   try {
     imported.loadPgn(text);
     const importedMoves=imported.history({verbose:true});
-    // Note 57: PGN can specify a custom starting position; otherwise use the standard chess start.
+    // Note 64: PGN can specify a custom starting position; otherwise use the standard chess start.
     const startFen=imported.header().FEN||START_FEN;
     const replay=new Chess(startFen),nextHistory=[replay.fen()],nextMoveHistory=[];
-    // Note 58: Replay normalized moves to build the same FEN/SAN history used by interactive play.
+    // Note 65: Replay normalized moves to build the same FEN/SAN history used by interactive play.
     for(const move of importedMoves) {
       const applied=replay.move({from:move.from,to:move.to,promotion:move.promotion});
       if(!applied)throw new Error("Invalid PGN move");
       nextHistory.push(replay.fen());
       nextMoveHistory.push(applied.san);
     }
-    // Note 59: Commit the parsed game only after the temporary replay succeeds completely.
+    // Note 66: Commit the parsed game only after the temporary replay succeeds completely.
     historyStartFen=startFen;
     game.load(startFen);
     for(const san of nextMoveHistory)game.move(san);
@@ -357,77 +460,93 @@ function importPgn(text) {
     moveHistory=nextMoveHistory;
     notationGrades=[];
     cursor=moveHistory.length;
+    variations=[{id:"main",label:"Main line",startFen,history:history.slice(),moves:moveHistory.slice(),grades:[],cursor}];
+    activeVariationId="main";
+    nextVariationNumber=1;
     lastMove=importedMoves.length?{from:importedMoves.at(-1).from,to:importedMoves.at(-1).to}:null;
     selected=null;
     annotations=[];
-    // Note 60: Refresh the UI only after all imported state has been committed together.
+    // Note 67: Refresh the UI only after all imported state has been committed together.
     $("pgnError").textContent="";
     $("pgnDialog").close();
     renderBoard();
     requestAnalysis();
     scheduleMoveGrading();
+    updateVariationSelect();
     return true;
   } catch {
-    // Note 61: A user-friendly parse error avoids exposing parser internals in the dialog.
+    // Note 68: A user-friendly parse error avoids exposing parser internals in the dialog.
     $("pgnError").textContent="Couldn't read that PGN. Check the game text and try again.";
     return false;
   }
 }
+function resetVariations() {
+  variations=[{id:"main",label:"Main line",startFen:START_FEN,history:[START_FEN],moves:[],grades:[],cursor:0}];
+  activeVariationId="main";
+  nextVariationNumber=1;
+  historyStartFen=START_FEN;
+  history=[START_FEN];
+  moveHistory=[];
+  notationGrades=[];
+  cursor=0;
+  updateVariationSelect();
+}
 function navigateHistory(key) {
-  // Note 62: Keyboard navigation maps arrows to bounded positions in the saved line.
+  // Note 69: Keyboard navigation maps arrows to bounded positions in the saved line.
   if (key==="ArrowLeft") restoreAt(Math.max(cursor-1,0)); // previous move
   else if (key==="ArrowRight") restoreAt(Math.min(cursor+1,history.length-1)); // next move
   else if (key==="ArrowUp") restoreAt(0); // start of current branch
   else if (key==="ArrowDown") restoreAt(history.length-1); // end of current branch
 }
 document.addEventListener("keydown",e=>{
-  // Note 63: Do not steal keys while the user is typing into a form or editable element.
+  // Note 70: Do not steal keys while the user is typing into a form or editable element.
   const tag=e.target?.tagName?.toLowerCase();
   if (tag==="input" || tag==="textarea" || tag==="select" || e.target?.isContentEditable) return;
   if(e.key.toLowerCase()==="f") {
-    // Note 64: Prevent the browser's default action before using F as an app shortcut.
+    // Note 71: Prevent the browser's default action before using F as an app shortcut.
     e.preventDefault();
     toggleBoardOrientation();
     return;
   }
   if (!["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key)) return;
-  // Note 65: Prevent page scrolling only for keys that this chessboard deliberately handles.
+  // Note 72: Prevent page scrolling only for keys that this chessboard deliberately handles.
   e.preventDefault();
   navigateHistory(e.key);
 });
 
 function updateMoveList() {
-  // Note 66: Refresh related feedback widgets before building the visible move notation.
+  // Note 73: Refresh related feedback widgets before building the visible move notation.
   renderCurrentMoveBadge();
+  renderVariationSelect();
   updateReviewButton();
   const moves=moveHistory;
   $("moveCount").textContent=`${moves.length} ${moves.length===1?"move":"moves"}`;
-  // Note 67: An explicit empty state is clearer than leaving a blank move panel.
+  // Note 74: An explicit empty state is clearer than leaving a blank move panel.
   if (!moves.length) {$("moveList").innerHTML='<p class="empty-state">Make a move to start your analysis.</p>';return;}
-  // Note 68: Build a detached wrapper and replace the old list once, reducing partial UI updates.
+  // Note 75: Build a detached wrapper and replace the old list once, reducing partial UI updates.
   const wrap=document.createElement("div");
   const createMoveCell=(san,index)=>{
-    // Note 69: Grades may still be pending, so every move cell has a safe fallback label.
+    // Note 76: Grades may still be pending, so every move cell has a safe fallback label.
     const grade=notationGrades[index]||{type:"pending"},badge=badgeInfo[grade.type]||badgeInfo.unrated;
     const cell=document.createElement("span");cell.className="move-cell";cell.title=`${badge.label}${grade.loss===undefined?"":` · ${(grade.loss*100).toFixed(1)}% expected-points loss`}`;
-    // Note 70: SAN is plain text; textContent keeps notation from being interpreted as markup.
+    // Note 77: SAN is plain text; textContent keeps notation from being interpreted as markup.
     const notation=document.createElement("span");notation.className="move-san";notation.textContent=san;
-    // Note 71: SVG markup is generated only by the local fixed glyph table, not by PGN input.
+    // Note 78: SVG markup is generated only by the local fixed glyph table, not by PGN input.
     const marker=document.createElement("span");marker.className=`move-badge grade-${grade.type}`;marker.innerHTML=badgeSvg(grade.type);marker.setAttribute("aria-label",badge.label);
     if(feedbackVisible())cell.append(notation,marker);else{cell.append(notation);cell.removeAttribute("title");}cell.addEventListener("click",()=>restoreAt(index+1));
     return cell;
   };
-  // Note 72: Two plies share one row, matching the familiar white/black move-list layout.
+  // Note 79: Two plies share one row, matching the familiar white/black move-list layout.
   for(let i=0;i<moves.length;i+=2){
     const row=document.createElement("div");row.className="move-pair";
     const n=document.createElement("span");n.className="move-number";n.textContent=`${i/2+1}.`;
-    // Note 73: Use the move's array index as the navigation target, not its displayed text.
+    // Note 80: Use the move's array index as the navigation target, not its displayed text.
     const w=createMoveCell(moves[i],i);
     const b=moves[i+1]?createMoveCell(moves[i+1],i+1):document.createElement("span");
     if(!moves[i+1])b.className="move-cell";
     row.append(n,w,b);wrap.appendChild(row);
   }
-  // Note 74: replaceChildren swaps the completed list without parsing a large HTML string.
+  // Note 81: replaceChildren swaps the completed list without parsing a large HTML string.
   $("moveList").replaceChildren(wrap);
   const activeIndex=cursor-1;
   const cells=wrap.querySelectorAll(".move-cell");
@@ -437,7 +556,7 @@ function updateMoveList() {
 }
 
 function renderCurrentMoveBadge() {
-  // Note 75: Remove the old badge first so repeated renders never stack duplicate overlays.
+  // Note 82: Remove the old badge first so repeated renders never stack duplicate overlays.
   boardEl.querySelector(".piece-notation-badge")?.remove();
   renderLiveFeedback();
   if(!feedbackVisible())return;
@@ -445,43 +564,43 @@ function renderCurrentMoveBadge() {
   const grade=notationGrades[cursor-1]||{type:"pending"};
   const info=badgeInfo[grade.type]||badgeInfo.unrated;
   const destination=boardEl.querySelector(`[data-square="${lastMove.to}"]`);
-  // Note 76: A captured piece leaves no image at the destination, so there is nowhere to anchor a badge.
+  // Note 83: A captured piece leaves no image at the destination, so there is nowhere to anchor a badge.
   if(!destination?.querySelector(".piece"))return;
   const badge=document.createElement("span");
   badge.className=`piece-notation-badge grade-${grade.type}`;
   badge.innerHTML=badgeSvg(grade.type);
   badge.title=info.label;
   badge.setAttribute("role","img");
-  // Note 77: The accessible name communicates grade to users who cannot see the SVG symbol.
+  // Note 84: The accessible name communicates grade to users who cannot see the SVG symbol.
   badge.setAttribute("aria-label",info.label);
   destination.appendChild(badge);
 }
 
 const PIECE_VALUES={p:1,n:3,b:3,r:5,q:9,k:0};
 
-// Note 78: Strip trailing annotation symbols so equivalent SAN forms can be compared consistently.
+// Note 85: Strip trailing annotation symbols so equivalent SAN forms can be compared consistently.
 function normalizedSan(san) { return san.replace(/[+#?!]+$/g,""); }
-// Note 79: A position remains in the opening book only while every preceding position matches.
+// Note 86: A position remains in the opening book only while every preceding position matches.
 function isBookMove(index) {
   for(let i=0;i<=index;i++)if(!BOOK_POSITIONS.has(bookHash(history[i+1])))return false;
   return true;
 }
-// Note 80: A forced move has no legal alternative in the position before that move.
+// Note 87: A forced move has no legal alternative in the position before that move.
 function isForcedMove(index) {
   return new Chess(history[index]).moves().length===1;
 }
 const GRADE_T={good:0.07,inaccuracy:0.13,mistake:0.30,miss:0.12}; // expected-points loss limits for each label
 const EP_SLOPE=0.4; // label curve; lower = more forgiving (1.6 was far too harsh)
-// Note 81: Convert centipawns to a smooth win-probability-like value before applying grade thresholds.
+// Note 88: Convert centipawns to a smooth win-probability-like value before applying grade thresholds.
 function expectedPoints(scoreCp) {
   const pawns=scoreCp/100;
   return 1/(1+Math.exp(-EP_SLOPE*pawns));
 }
 function isSacrifice(move,afterFen,opponentBestUci) {
-  // Note 82: A sacrifice is checked against the opponent's best reply, not guessed from material alone.
+  // Note 89: A sacrifice is checked against the opponent's best reply, not guessed from material alone.
   if(!move||move.piece==="k"||!move.to)return false;
   if(!opponentBestUci||opponentBestUci.slice(2,4)!==move.to)return false;
-  // Note 83: Simulate the capture and recaptures on fresh boards to avoid mutating shared game state.
+  // Note 90: Simulate the capture and recaptures on fresh boards to avoid mutating shared game state.
   const after=new Chess(afterFen);
   let capture;
   try { capture=after.move({from:opponentBestUci.slice(0,2),to:opponentBestUci.slice(2,4),promotion:opponentBestUci[4]||"q"}); }
@@ -499,7 +618,7 @@ function isRetreat(move) {
   return move.color==="w"?Number(move.to[1])<Number(move.from[1]):Number(move.to[1])>Number(move.from[1]);
 }
 function uciToSanFromFen(uci,fen) {
-  // Note 84: UCI coordinates need a position to become human-readable SAN notation.
+  // Note 91: UCI coordinates need a position to become human-readable SAN notation.
   if(!uci||uci.length<4)return "";
   try {
     const position=new Chess(fen);
@@ -507,20 +626,20 @@ function uciToSanFromFen(uci,fen) {
   } catch { return ""; }
 }
 function classifyMove({index,move,bestUci,afterBestUci,beforeCp,afterCp,beforeMate,afterMate,secondCp,afterFen}) {
-  // Note 85: Grade the change in expected points, so the same centipawn swing is not treated identically everywhere.
+  // Note 92: Grade the change in expected points, so the same centipawn swing is not treated identically everywhere.
   const loss=Math.max(0,expectedPoints(beforeCp)-expectedPoints(afterCp));
   const isBest=bestUci===`${move.from}${move.to}${move.promotion||""}`;
-  // Note 86: MultiPV supplies a runner-up line, helping distinguish a uniquely necessary best move.
+  // Note 93: MultiPV supplies a runner-up line, helping distinguish a uniquely necessary best move.
   const onlyMove=secondCp!==null&&expectedPoints(beforeCp)-expectedPoints(secondCp)>=0.15;
   const flippedState=(beforeCp<=-50&&afterCp>=-25)||(beforeCp>=-25&&beforeCp<=25&&afterCp>=50);
-  // Note 87: Tactical labels combine engine evaluation with board facts and the previous move's grade.
+  // Note 94: Tactical labels combine engine evaluation with board facts and the previous move's grade.
   const sacrifice=isSacrifice(move,afterFen,afterBestUci);
   const boardAfter=new Chess(afterFen);
   const trickyThreat=sacrifice||(boardAfter.isCheck()&&boardAfter.moves().length<=2);
   const previousWasBad=index>0&&["inaccuracy","mistake","missedWin","blunder"].includes(notationGrades[index-1]?.type);
   const isMiss=loss>0.02&&((previousWasBad&&loss>=GRADE_T.miss)||(beforeCp>=10000&&afterCp<10000));
   const inBookChain=index<16&&notationGrades[index-1]?.type==="book";
-  // Note 88: Ordered conditions give exceptional labels priority over broader loss thresholds.
+  // Note 95: Ordered conditions give exceptional labels priority over broader loss thresholds.
   let type="good";
   if(loss<=0.02&&sacrifice&&afterCp>=-100&&beforeCp<500)type="brilliant";
   else if(isBest&&(flippedState||onlyMove))type="great";
@@ -532,29 +651,29 @@ function classifyMove({index,move,bestUci,afterBestUci,beforeCp,afterCp,beforeMa
   else if(loss<=GRADE_T.inaccuracy)type="inaccuracy";
   else if(loss<=GRADE_T.mistake)type="mistake";
   else type="blunder";
-  // Note 89: Keep following-theory labels only for accurate moves in an established book sequence.
+  // Note 96: Keep following-theory labels only for accurate moves in an established book sequence.
   if(inBookChain&&loss<=0.02&&["best","excellent","great"].includes(type))type="book"; // still following theory
-  // Note 90: Return raw analysis alongside the label so review and explanation views share one result.
+  // Note 97: Return raw analysis alongside the label so review and explanation views share one result.
   return {type,loss,scoreCp:afterCp,beforeCp,beforeMate,afterMate,bestMove:uciToSanFromFen(bestUci,history[index])};
 }
 function scheduleMoveGrading(preserveCount=0) {
-  // Note 91: A generation number invalidates late worker replies from an older board history.
+  // Note 98: A generation number invalidates late worker replies from an older board history.
   reviewMode=false;
   const generation=++notationGeneration;
   const activeCanBePreserved=notationCurrent&&notationCurrent.item.index<preserveCount;
   if(activeCanBePreserved)notationCurrent.item.generation=generation;
   else if(notationCurrent)notationEngine?.postMessage("stop");
-  // Note 92: Keep work for unchanged earlier moves and discard jobs from the abandoned future branch.
+  // Note 99: Keep work for unchanged earlier moves and discard jobs from the abandoned future branch.
   const preservedQueue=notationQueue.filter(item=>item.index<preserveCount).map(item=>({...item,generation}));
   const queuedIndexes=new Set(preservedQueue.map(item=>item.index));
-  // Note 93: Book and forced labels need no search; only pending moves enter the analysis queue.
+  // Note 100: Book and forced labels need no search; only pending moves enter the analysis queue.
   notationGrades=moveHistory.map((_,index)=>{
     if(index<preserveCount&&notationGrades[index])return notationGrades[index];
     return isForcedMove(index)?{type:"forced"}:isBookMove(index)?{type:"book"}:{type:"pending"};
   });
   notationQueue=preservedQueue;
   if(activeCanBePreserved)queuedIndexes.add(notationCurrent.item.index);
-  // Note 94: Each queued job captures its own FEN pair so later board changes cannot alter its input.
+  // Note 101: Each queued job captures its own FEN pair so later board changes cannot alter its input.
   for(let index=0;index<moveHistory.length;index++) {
     if(notationGrades[index].type!=="pending"||queuedIndexes.has(index))continue;
     const before=new Chess(history[index]);
@@ -567,23 +686,23 @@ function scheduleMoveGrading(preserveCount=0) {
 }
 function initNotationEngine() {
   try {
-    // Note 95: A Web Worker runs Stockfish away from the UI thread so search does not freeze board input.
+    // Note 102: A Web Worker runs Stockfish away from the UI thread so search does not freeze board input.
     notationEngine=new Worker("./engine/stockfish-19-lite-single.js");
     notationEngine.onmessage=event=>{
       const line=typeof event.data==="string"?event.data:String(event.data);
       if(line==="uciok") {
-        // Note 96: UCI setup requests two candidate lines before searches begin.
+        // Note 103: UCI setup requests two candidate lines before searches begin.
         notationEngine.postMessage("setoption name MultiPV value 2");
         notationEngine.postMessage("isready");
       } else if(line==="readyok") {
         notationEngineReady=true;
         processNextNotationJob();
       } else if(line.startsWith("info ")&&notationCurrent) {
-        // Note 97: Stockfish streams intermediate scores; only scores at the requested depth are retained.
+        // Note 104: Stockfish streams intermediate scores; only scores at the requested depth are retained.
         const depth=Number(line.match(/\bdepth (\d+)/)?.[1]||0);
         const multipv=Number(line.match(/\bmultipv (\d+)/)?.[1]||1);
         if(depth<notationCurrent.item.depth||line.includes(" lowerbound")||line.includes(" upperbound"))return;
-        // Note 98: Centipawns and mate distances use different fields and need separate representations.
+        // Note 105: Centipawns and mate distances use different fields and need separate representations.
         const cp=line.match(/\bscore cp (-?\d+)/);
         const mate=line.match(/\bscore mate (-?\d+)/);
         if(cp) {
@@ -593,31 +712,31 @@ function initNotationEngine() {
           notationCurrent.mates[multipv]=Number(mate[1]);
           notationCurrent.scores[multipv]=Number(mate[1])>0?10000:-10000;
         }
-        // Note 99: The principal variation is UCI, then converted to SAN after the search completes.
+        // Note 106: The principal variation is UCI, then converted to SAN after the search completes.
         const pv=line.match(/\bpv ([a-h][1-8][a-h][1-8][qrbn]?)/);
         if(pv)notationCurrent.pvUci[multipv]=pv[1];
       } else if(line.startsWith("bestmove ")&&notationCurrent) {
-        // Note 100: Ignore results for a generation that no longer describes the current move list.
+        // Note 107: Ignore results for a generation that no longer describes the current move list.
         if(notationCurrent.item.generation!==notationGeneration) {
           notationCurrent=null;
           processNextNotationJob();
           return;
         }
         if(notationCurrent.phase==="before") {
-          // Note 101: First search the position before the played move to learn its best alternative.
+          // Note 108: First search the position before the played move to learn its best alternative.
           notationCurrent.bestUci=line.split(/\s+/)[1];
           notationCurrent.beforeCp=notationCurrent.scores[1]??0;
           notationCurrent.beforeMate=notationCurrent.mates[1]??null;
           notationCurrent.secondCp=notationCurrent.scores[2]??null;
           startNotationPosition(notationCurrent.item.afterFen,"after");
         } else {
-          // Note 102: The second search evaluates the resulting position from the opponent's perspective.
+          // Note 109: The second search evaluates the resulting position from the opponent's perspective.
           const item=notationCurrent.item;
           const afterCp=new Chess(item.afterFen).isCheckmate()?10000:-(notationCurrent.scores[1]??0);
           const afterMate=notationCurrent.mates[1]===undefined?null:-notationCurrent.mates[1];
           notationCurrent.afterBestUci=notationCurrent.pvUci[1];
           if(item.generation===notationGeneration) {
-            // Note 103: Publish a grade only after both before/after searches belong to the active history.
+            // Note 110: Publish a grade only after both before/after searches belong to the active history.
             notationGrades[item.index]=classifyMove({index:item.index,move:item.move,bestUci:notationCurrent.bestUci,afterBestUci:notationCurrent.afterBestUci,beforeCp:notationCurrent.beforeCp,afterCp,beforeMate:notationCurrent.beforeMate,afterMate,secondCp:notationCurrent.secondCp,afterFen:item.afterFen});
             updateMoveList();
           }
@@ -627,7 +746,7 @@ function initNotationEngine() {
       }
     };
     notationEngine.onerror=()=>{
-      // Note 104: Mark outstanding work unavailable so the review UI does not wait forever.
+      // Note 111: Mark outstanding work unavailable so the review UI does not wait forever.
       notationEngineReady=false;
       notationGrades=notationGrades.map(grade=>grade.type==="pending"?{type:"unrated"}:grade);
       notationCurrent=null;notationQueue=[];updateMoveList();
@@ -639,7 +758,7 @@ function initNotationEngine() {
   }
 }
 function processNextNotationJob() {
-  // Note 105: This serial queue keeps one search active on the single-thread engine worker.
+  // Note 112: This serial queue keeps one search active on the single-thread engine worker.
   if(!notationEngineReady||notationCurrent)return;
   while(notationQueue.length&&notationQueue[0].generation!==notationGeneration)notationQueue.shift();
   const item=notationQueue.shift();
@@ -648,7 +767,7 @@ function processNextNotationJob() {
   startNotationPosition(item.beforeFen,"before");
 }
 function startNotationPosition(fen,phase) {
-  // Note 106: Reset per-search buffers so scores from one position cannot leak into the next.
+  // Note 113: Reset per-search buffers so scores from one position cannot leak into the next.
   notationCurrent.phase=phase;
   notationCurrent.scores={};
   notationCurrent.mates={};
@@ -658,7 +777,7 @@ function startNotationPosition(fen,phase) {
 }
 
 function drawAnnotations() {
-  // Note 107: Replace the overlay as a whole so removed arrows cannot remain visible accidentally.
+  // Note 114: Replace the overlay as a whole so removed arrows cannot remain visible accidentally.
   boardEl.querySelector(".annotation-layer")?.remove();
   const ns="http://www.w3.org/2000/svg",svg=document.createElementNS(ns,"svg");
   svg.setAttribute("class","annotation-layer");svg.setAttribute("viewBox","0 0 800 800");svg.setAttribute("preserveAspectRatio","none");
@@ -667,17 +786,17 @@ function drawAnnotations() {
   boardEl.appendChild(svg);
 }
 function drawAnnotationPreview() {
-  // Note 108: Keep one temporary preview node, separate from the committed annotation list.
+  // Note 115: Keep one temporary preview node, separate from the committed annotation list.
   const svg=boardEl.querySelector(".annotation-layer");
   if(!svg)return;
   svg.querySelector(".annotation-preview")?.remove();
   if(activeAnnotation)drawAnnotationShape(svg,activeAnnotation,true);
 }
 function drawAnnotationShape(svg,annotation,isPreview) {
-  // Note 109: SVG coordinates use an 800-unit viewBox, independent of the board's pixel dimensions.
+  // Note 116: SVG coordinates use an 800-unit viewBox, independent of the board's pixel dimensions.
   const ns="http://www.w3.org/2000/svg";
   const center=square=>{
-    // Note 110: Convert chess coordinates into the currently displayed orientation's SVG grid.
+    // Note 117: Convert chess coordinates into the currently displayed orientation's SVG grid.
     let {row,col}=coords(square);
     if(flipped){row=7-row;col=7-col;}
     return{x:col*100+50,y:row*100+50};
@@ -687,13 +806,13 @@ function drawAnnotationShape(svg,annotation,isPreview) {
   group.setAttribute("opacity",isPreview?".52":".8");
   if(annotation.id)group.dataset.annotationId=annotation.id;
   if(annotation.type==="square") {
-    // Note 111: Circles encode square highlights; arrows use a shaft and a separately positioned arrowhead.
+    // Note 118: Circles encode square highlights; arrows use a shaft and a separately positioned arrowhead.
     const point=center(annotation.from),ring=document.createElementNS(ns,"circle");
     ring.setAttribute("cx",point.x);ring.setAttribute("cy",point.y);ring.setAttribute("r","46");
     ring.setAttribute("fill","none");ring.setAttribute("stroke",annotation.color);ring.setAttribute("stroke-width","6");
     group.appendChild(ring);
   } else {
-    // Note 112: Unit and perpendicular vectors keep arrow geometry correct for any drag direction.
+    // Note 119: Unit and perpendicular vectors keep arrow geometry correct for any drag direction.
     const start=center(annotation.from),end=center(annotation.to);
     const dx=end.x-start.x,dy=end.y-start.y,length=Math.hypot(dx,dy);
     if(!length)return;
@@ -713,25 +832,28 @@ function drawAnnotationShape(svg,annotation,isPreview) {
   svg.appendChild(group);
 }
 function squareAtPoint(clientX,clientY) {
-  // Note 113: Reject pointer positions outside the board before converting pixels into board cells.
+  // Note 120: Reject pointer positions outside the board before converting pixels into board cells.
   const rect=boardEl.getBoundingClientRect();
   if(clientX<rect.left||clientX>=rect.right||clientY<rect.top||clientY>=rect.bottom)return null;
   const displayCol=Math.floor((clientX-rect.left)/rect.width*8);
   const displayRow=Math.floor((clientY-rect.top)/rect.height*8);
-  // Note 114: Convert the displayed cell back to model coordinates when the board is flipped.
+  // Note 121: Convert the displayed cell back to model coordinates when the board is flipped.
   const row=flipped?7-displayRow:displayRow;
   const col=flipped?7-displayCol:displayCol;
   return squareName(row,col);
 }
 function initEngine() {
   try {
+    // Note 122: Live analysis has its own worker so it can answer for the current board immediately.
     engine = new Worker("./engine/stockfish-19-lite-single.js");
     engine.onmessage = (event) => {
       const line=typeof event.data==="string"?event.data:String(event.data);
+      // Note 123: UCI is a request/response protocol; wait for its readiness handshake before searching.
       if(line==="uciok"){engine.postMessage("isready");}
       if(line==="readyok"){engineReady=true;$("engineStatus").textContent="Stockfish ready";$("engineDot").parentElement.classList.add("ready");requestAnalysis();}
       if(line.startsWith("info ") && line.includes(" score ")) { if(pendingSearches<=1) parseEngineInfo(line); }
       if(line.startsWith("bestmove ")) {
+        // Note 124: Stopped searches can still return a result, so drain old replies before showing one.
         pendingSearches=Math.max(0,pendingSearches-1);
         if(pendingSearches>0)return; // stale result from a stopped search
         const best=line.split(/\s+/)[1];
@@ -745,7 +867,9 @@ function initEngine() {
   } catch(e) {$("engineStatus").textContent="Engine unavailable";console.error(e);}
 }
 function requestAnalysis() {
+  // Note 125: Calls made before worker initialization are harmless and are retried after readyok.
   if(!engineReady||!engine)return;
+  // Note 126: Stop an in-flight search before replacing its position with the latest FEN.
   if(pendingSearches>0)engine.postMessage("stop");
   engine.postMessage(`position fen ${game.fen()}`);
   pendingSearches++;
@@ -755,13 +879,16 @@ function requestAnalysis() {
   engine.postMessage(`go depth ${$("depthRange").value}`);
 }
 function parseEngineInfo(line) {
+  // Note 127: Bound scores describe search limits, not exact values, so they are excluded.
   if(line.includes(" lowerbound")||line.includes(" upperbound"))return;
   const depth=Number(line.match(/\bdepth (\d+)/)?.[1]||0);
   const cp=line.match(/\bscore cp (-?\d+)/);
   const mate=line.match(/\bscore mate (-?\d+)/);
   const pv=line.match(/\bpv (.+)$/)?.[1];
+  // Note 128: Search depth increases over time; ignore older messages that arrive after newer ones.
   if(depth<currentDepth)return;
   currentDepth=depth;
+  // Note 129: Convert the score perspective once so the evaluation bar always describes White's advantage.
   let score=cp?Number(cp[1])/100:mate?(Number(mate[1])>0?99:-99):0;
   if(game.turn()==="b")score=-score;
   $("depthLabel").textContent=`Depth ${depth}`;
@@ -773,11 +900,13 @@ function parseEngineInfo(line) {
   if(pv)$("pvLine").textContent=uciLineToSan(pv.split(" ").slice(0,8));
 }
 function uciToSan(uci) {
+  // Note 130: SAN depends on legal context, so convert a UCI move against a clone of the current position.
   if(!uci||uci.length<4)return "—";
   const clone=new Chess(game.fen());
   try{return clone.move({from:uci.slice(0,2),to:uci.slice(2,4),promotion:uci[4]||"q"})?.san||uci;}catch{return uci;}
 }
 function uciLineToSan(list) {
+  // Note 131: Replay a whole principal variation on one clone because later SAN can depend on earlier moves.
   const clone=new Chess(game.fen());const out=[];
   for(const u of list){if(u.length<4)break;try{const m=clone.move({from:u.slice(0,2),to:u.slice(2,4),promotion:u[4]||"q"});if(!m)break;out.push(m.san);}catch{break;}}
   return out.join(" · ")||"Principal variation will appear here.";
@@ -795,6 +924,7 @@ $("copyFenBtn").addEventListener("click",async()=>{try{await navigator.clipboard
 $("depthRange").addEventListener("input",e=>$("depthValue").textContent=e.target.value);
 $("analyzeBtn").addEventListener("click",requestAnalysis);
 $("playBestBtn").addEventListener("click",()=>{
+  // Note 132: The engine's best move is encoded as from/to coordinates plus an optional promotion piece.
   if(!currentBest)return;
   const u=currentBest;
   makeMove(u.slice(0,2),u.slice(2,4),u[4]||"q");
@@ -823,6 +953,7 @@ const BADGE_GLYPHS={
   unrated:()=>`<rect x="-5" y="-1.3" width="10" height="2.6" rx="1.3"/>`
 };
 function badgeSvg(type) {
+  // Note 133: Fall back to the neutral glyph for unknown labels rather than interpolating arbitrary markup.
   const t=BADGE_GLYPHS[type]?type:"unrated",color=GRADE_COLORS[t];
   return `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="${color}"/><g transform="translate(12 12)" fill="#fff">${BADGE_GLYPHS[t](color)}</g></svg>`;
 }
@@ -833,21 +964,25 @@ const REVIEW_LABELS={brilliant:"Brilliant",great:"Great",tricky:"Tricky",book:"B
 // accuracy % -> approximate rating (an estimate, not an official formula)
 const RATING_ANCHORS=[[0,100],[30,250],[45,450],[55,700],[65,900],[75,1400],[82,1800],[88,2200],[93,2600],[97,3000],[100,3200]];
 const firstMoverParity=()=>historyStartFen.split(" ")[1]==="b"?1:0;
+// Note 134: Offset the move index when a PGN begins with Black to keep side assignment correct.
 const sideOf=index=>(index+firstMoverParity())%2; // 0 = white, 1 = black
 const ACC_SLOPE=0.8; // accuracy uses its own, steeper curve than the move labels
 function moveAccuracy(grade) {
+  // Note 135: Opening-book moves bypass evaluation loss because they are treated as theory.
   if(grade.type==="book")return 100;
   const ep=cp=>1/(1+Math.exp(-ACC_SLOPE*cp/100));
   const loss=Math.max(0,ep(grade.beforeCp??grade.scoreCp)-ep(grade.scoreCp));
   return Math.max(0,Math.min(100,103.1668*Math.exp(-0.04354*loss*100)-3.1669));
 }
 function gameAccuracy(list) {
+  // Note 136: No rated moves means accuracy is unknown, not zero percent.
   if(!list.length)return null;
   const mean=list.reduce((a,b)=>a+b,0)/list.length;
   const harmonic=list.length/list.reduce((a,b)=>a+1/Math.max(b,1),0);
   return (mean+harmonic)/2;
 }
 function ratingFromAccuracy(acc) {
+  // Note 137: Interpolate between calibration anchors instead of pretending this estimate is an official rating.
   for(let k=1;k<RATING_ANCHORS.length;k++) {
     if(acc<=RATING_ANCHORS[k][0]) {
       const [x0,y0]=RATING_ANCHORS[k-1],[x1,y1]=RATING_ANCHORS[k];
@@ -859,8 +994,14 @@ function ratingFromAccuracy(acc) {
 // ---------- Live move feedback ----------
 let reviewMode=false,wasAnalyzing=false,liveFeedbackOn=true;
 try{liveFeedbackOn=localStorage.getItem("cc.liveFeedback")!=="off";}catch{}
+try{speakExplanations=localStorage.getItem("cc.speakExplanations")==="on";selectedVoiceURI=localStorage.getItem("cc.voiceURI")||"";}catch{}
+try {
+  const savedDepth=Number(localStorage.getItem("cc.analysisDepth"));
+  if(Number.isInteger(savedDepth)&&savedDepth>=8&&savedDepth<=20){$("depthRange").value=String(savedDepth);$("depthValue").textContent=String(savedDepth);}
+} catch {}
 const feedbackVisible=()=>liveFeedbackOn||reviewMode;
 function renderLiveFeedback() {
+  // Note 138: The displayed explanation belongs to the current cursor position, including when reviewing old moves.
   const el=$("liveFeedback");
   if(!el)return;
   const show=Boolean(feedbackVisible()&&cursor>0&&lastMove);
@@ -869,10 +1010,11 @@ function renderLiveFeedback() {
     $("lfBadge").replaceChildren();
     $("lfMove").textContent="";
     $("lfGrade").textContent="";
-    $("gradeExplanation").textContent="";
+    $("gradeExplanation").textContent="Make a move to get a position-specific explanation.";
     el.dataset.key="";
     return;
   }
+  // Note 139: A compact key prevents unnecessary redraws when the same move and grade are rendered again.
   const index=cursor-1,g=notationGrades[index]||{type:"pending"},key=`${index}|${g.type}`;
   if(el.dataset.key===key)return;
   el.dataset.key=key;
@@ -888,18 +1030,24 @@ function renderLiveFeedback() {
   requestMoveExplanation(index,g,key);
 }
 function getCoachStatus() {
+  // Note 140: Reuse the status promise so frequent renders do not create duplicate network requests.
   if(!coachStatusPromise)coachStatusPromise=fetch("/api/status").then(response=>response.ok?response.json():Promise.reject(new Error("Coach server unavailable.")));
   return coachStatusPromise;
 }
 async function requestMoveExplanation(index,grade,renderKey) {
+  // Note 141: Capture both FENs now so an asynchronous response remains tied to this exact move.
   const beforeFen=history[index],afterFen=history[index+1],move=moveHistory[index];
+  // Note 142: Include engine context in the cache key because different grades can need different wording.
   const cacheKey=[beforeFen,afterFen,move,grade.type,grade.bestMove||"",grade.beforeMate??"",grade.afterMate??""].join("|");
   if(explanationCache.has(cacheKey)) {
-    $("gradeExplanation").textContent=explanationCache.get(cacheKey);
+    const cached=explanationCache.get(cacheKey);
+    $("gradeExplanation").textContent=cached;
+    speakExplanation(cached);
     return;
   }
   const output=$("gradeExplanation");
   output.textContent="Generating a position-specific explanation…";
+  // Note 143: Check the active panel key after awaits to ignore responses for moves the user has left.
   const stillActive=()=>$("liveFeedback").dataset.key===renderKey;
   try {
     const status=await getCoachStatus();
@@ -921,7 +1069,10 @@ async function requestMoveExplanation(index,grade,renderKey) {
     if(!response.ok)throw new Error(result.error||"Gemini could not explain this move.");
     if(typeof result.text!=="string"||!result.text.trim())throw new Error("Gemini returned an empty explanation.");
     explanationCache.set(cacheKey,result.text.trim());
-    if(stillActive())output.textContent=result.text.trim();
+    if(stillActive()) {
+      output.textContent=result.text.trim();
+      speakExplanation(result.text.trim());
+    }
   } catch(error) {
     if(stillActive())output.textContent=error.message.includes("Failed to fetch")
       ?"Coach server unavailable. Start the app with npm start to enable Gemini explanations."
@@ -929,63 +1080,119 @@ async function requestMoveExplanation(index,grade,renderKey) {
   }
 }
 function updateReviewButton() {
+  // Note 144: The review action is enabled only when the move set is nonempty and grading has finished.
+  // Note 145: Resolve the button from the page instead of retaining a second global reference.
   const btn=$("reviewBtn");
+  // Note 146: Guard optional UI elements so this helper can safely run during partial setup.
   if(!btn)return;
+  // Note 147: Count completed grades to drive the button label and progress meter from one source.
+  // Note 148: A move is complete when it is no longer waiting, even if it ended up unrated.
   const total=moveHistory.length,done=notationGrades.filter(g=>g&&g.type!=="pending").length;
+  // Note 149: An empty game is not considered actively analyzing.
   const analyzing=total>0&&done<total;
+  // Note 150: Disable review until the current batch finishes to avoid incomplete totals.
   btn.disabled=total===0||analyzing;
+  // Note 151: The class lets CSS style the same control differently during engine work.
   btn.classList.toggle("analyzing",analyzing);
+  // Note 152: CSS custom properties let the stylesheet draw progress without rebuilding the button.
+  // Note 153: Keep the progress fraction bounded by total because done can never exceed the move count.
   btn.style.setProperty("--p",`${total?Math.round(done/total*100):0}%`);
+  // Note 154: The label communicates progress in-place without adding another status element.
   btn.querySelector("span").textContent=analyzing?`${done}/${total}`:"Review";
+  // Note 155: Reflect analysis state on the containing column for coordinated layout styling.
   btn.closest(".board-column")?.classList.toggle("is-analyzing",analyzing);
+  // Note 156: Optional chaining keeps markup variants without the progress strip valid.
   $("gradeProgress")?.classList.toggle("show",analyzing);
+  // Note 157: Fill width represents completed work as a fraction of all recorded moves.
   if($("gpFill"))$("gpFill").style.width=`${total?done/total*100:0}%`;
+  // Note 158: The count gives a text alternative to the visual progress bar.
   if($("gpCount"))$("gpCount").textContent=`${done} / ${total} moves`;
+  // Note 159: A completion pop runs only on the transition from analyzing to finished.
   if(wasAnalyzing&&!analyzing&&total){btn.classList.add("ready-pop");setTimeout(()=>btn.classList.remove("ready-pop"),1000);}
+  // Note 160: Save the prior state to detect the completion transition on the next update.
   wasAnalyzing=analyzing;
 }
 function animateReview(root) {
+  // Note 161: Only numeric review counters animate; their target values stay in data attributes.
+  // Note 162: Query within the supplied review root rather than searching the whole document.
   const els=[...root.querySelectorAll(".rv-count")];
+  // Note 163: Formatting reads precision and suffix from each element's own display metadata.
   const fmt=(el,v)=>{el.textContent=v.toFixed(Number(el.dataset.dec)||0)+(el.dataset.suffix||"");};
+  // Note 164: The finish helper gives reduced-motion users and completed frames the exact final values.
   const finish=()=>els.forEach(el=>fmt(el,Number(el.dataset.to)));
+  // Note 165: Respect the operating-system motion preference by showing final values immediately.
   if(window.matchMedia("(prefers-reduced-motion: reduce)").matches){finish();return;}
+  // Note 166: Delay the count-up slightly so the review dialog can finish its opening transition.
   const start=performance.now()+250,DURATION=1100;
+  // Note 167: requestAnimationFrame synchronizes number updates with browser paint frames.
   const tick=now=>{
+    // Note 168: Clamp progress to zero through one so early frames never show negative values.
     const k=Math.max(0,Math.min(1,(now-start)/DURATION)),eased=1-Math.pow(1-k,3);
+    // Note 169: Ease-out makes the motion quick at first and gentle as it reaches the target.
     els.forEach(el=>fmt(el,Number(el.dataset.to)*eased));
+    // Note 170: Stop scheduling frames after the dialog closes to avoid needless background work.
     if(k<1&&$("reviewDialog").open)requestAnimationFrame(tick);else finish();
   };
+  // Note 171: Start with a frame request rather than updating DOM during the current event handler.
   requestAnimationFrame(tick);
 }
 function openReview() {
+  // Note 172: Review mode keeps move feedback visible while the user inspects the completed game.
+  // Note 173: Build the report from the current game state each time it opens so it cannot go stale.
   reviewMode=true;
+  // Note 174: Refresh move badges and progress before collecting final review totals.
   updateMoveList();
+  // Note 175: Keep independent counters and accuracy samples for each side.
   const side=[{counts:{},accs:[]},{counts:{},accs:[]}];
+  // Note 176: Aggregate each move by the side that played it, while excluding pending and unrated results.
+  // Note 177: The move index is enough to recover the side and grade without duplicating game state.
   moveHistory.forEach((_,i)=>{
     const g=notationGrades[i];
+    // Note 178: Incomplete or unavailable analyses should not be presented as rated moves.
     if(!g||g.type==="pending"||g.type==="unrated"||g.type==="forced")return;
+    // Note 179: sideOf maps each ply to the correct color, including games starting from Black.
     const s=side[sideOf(i)];
+    // Note 180: Counts form the grade-distribution summary shown in the review grid.
     s.counts[g.type]=(s.counts[g.type]||0)+1;
+    // Note 181: Store each move's accuracy so game accuracy can be computed after the loop.
     s.accs.push(moveAccuracy(g));
   });
+  // Note 182: Missing grades stay absent from the sample instead of skewing accuracy downward.
+  // Note 183: Compute each side independently so one player's moves never affect the other's result.
   const acc=side.map(s=>gameAccuracy(s.accs));
+  // Note 184: A side with no rated moves has an unknown rating, represented by null.
   const rating=acc.map(a=>a===null?null:ratingFromAccuracy(a));
+  // Note 185: These small render helpers keep repeated review cells consistent.
+  // Note 186: The count helper handles missing data and embeds only values calculated by this module.
   const count=(to,dec=0,suffix="")=>to===null?"—":`<b class="rv-count" data-to="${to}" data-dec="${dec}" data-suffix="${suffix}">${(0).toFixed(dec)}${suffix}</b>`;
+  // Note 187: Clamp the visual meter so a rating above its scale cannot overflow the grid.
   const meter=(v,max)=>v===null?"":`<i class="rv-fill" style="--w:${Math.min(100,v/max*100).toFixed(1)}%"></i>`;
+  // Note 188: A shared row helper keeps White and Black values aligned in the same columns.
   const pillRow=(label,vals,dec,suffix,max,d)=>`<span style="--d:${d}">${label}</span><span class="rv-pill w" style="--d:${d}">${count(vals[0],dec,suffix)}${meter(vals[0],max)}</span><span></span><span class="rv-pill b" style="--d:${d}">${count(vals[1],dec,suffix)}${meter(vals[1],max)}</span>`;
+  // Note 189: Build category rows from shared grade constants so labels and colors stay aligned.
+  // Note 190: The delay index staggers rows for animation without affecting their data order.
   const countRows=REVIEW_ROWS.map((t,k)=>{
     const d=k+4,c=GRADE_COLORS[t];
+    // Note 191: Missing categories display zero so every grade remains comparable between players.
     return `<span style="--d:${d}">${REVIEW_LABELS[t]}</span><span class="rv-num" style="--d:${d};color:${c}">${count(side[0].counts[t]||0)}</span><i class="rv-dot" style="--d:${d}">${badgeSvg(t)}</i><span class="rv-num" style="--d:${d};color:${c}">${count(side[1].counts[t]||0)}</span>`;
   }).join("");
   const offset=firstMoverParity(),startNumber=Number(historyStartFen.split(" ")[5])||1,rows=[];
+  // Note 192: Group plies into numbered turns, leaving a blank opponent cell for an unfinished pair.
+  // Note 193: FEN's fullmove number preserves numbering when the imported game starts midgame.
   moveHistory.forEach((san,i)=>{
+    // Note 194: Two plies form one display row, with the offset accounting for a Black first move.
     const row=Math.floor((i+offset)/2);
+    // Note 195: Create row storage only when a move first appears in that turn.
     rows[row]=rows[row]||{n:startNumber+row,cells:["",""]};
+    // Note 196: A safe fallback keeps imported or partially analyzed moves renderable.
     const g=notationGrades[i]||{type:"unrated"},info=badgeInfo[g.type]||badgeInfo.unrated;
+    // Note 197: Store each move in its color's slot; the review button carries its history index.
     rows[row].cells[sideOf(i)]=`<button class="rv-cell" data-i="${i}" title="${info.label}"><i class="rv-dot">${badgeSvg(g.type)}</i>${san}<small>${REVIEW_LABELS[g.type]||""}</small></button>`;
   });
+  // Note 198: Convert row objects to markup only after the full turn structure is known.
   const moveRows=rows.map((r,idx)=>`<div class="rv-pair" style="--d:${Math.min(idx,32)}"><span>${r.n}.</span>${r.cells[0]||"<span></span>"}${r.cells[1]||"<span></span>"}</div>`).join("");
   const unrated=notationGrades.some(g=>g?.type==="unrated");
+  // Note 199: Escape-sensitive inputs are not inserted here: SAN, labels, and totals come from constrained internal data.
   $("reviewBody").innerHTML=`
     <div class="rv-head"><div><span class="eyebrow">GAME REVIEW</span><h2>${moveHistory.length} moves analyzed</h2></div><button class="tool-button" data-close type="button">✕</button></div>
     <div class="rv-scroll">
@@ -1001,25 +1208,55 @@ function openReview() {
       <div class="rv-moves">${moveRows}</div>
       <p class="rv-note">Game rating is an estimate from accuracy. Click a move to jump to it.${unrated?" Some moves could not be analyzed.":""}</p>
     </div>`;
+  // Note 200: Open the native dialog only after its complete review markup has been prepared.
   $("reviewDialog").showModal();
+  // Note 201: Animate after opening so the target counters exist and the dialog is visible.
   animateReview($("reviewBody"));
 }
+// Note 202: The feedback toggle is optional so the script can tolerate markup changes safely.
 const feedbackToggle=$("feedbackToggle");
 if(feedbackToggle){
+  // Note 203: Initialize the control from the preference read at module startup.
   feedbackToggle.checked=liveFeedbackOn;
+  // Note 204: A change event represents the user's new choice, unlike the initial checked assignment.
   feedbackToggle.addEventListener("change",()=>{
+    // Note 205: Leaving review mode restores normal live-game behavior after changing the setting.
     liveFeedbackOn=feedbackToggle.checked;reviewMode=false;
+    // Note 206: localStorage preserves the preference across reloads without requiring a server account.
     try{localStorage.setItem("cc.liveFeedback",liveFeedbackOn?"on":"off");}catch{}
+    // Note 207: Re-render immediately so visibility matches the new preference.
     updateMoveList();
   });
 }
+// Note 208: The review button delegates all summary calculation to one entry point.
 $("reviewBtn").addEventListener("click",openReview);
+// Note 209: One dialog listener handles clicks on dynamic review content and its backdrop.
 $("reviewDialog").addEventListener("click",e=>{
+  // Note 210: closest() lets clicks on a child icon still resolve to their containing move button.
   const dialog=$("reviewDialog"),cell=e.target.closest(".rv-cell");
+  // Note 211: The data index links a displayed SAN move back to its full-history position.
   if(cell){dialog.close();restoreAt(Number(cell.dataset.i)+1);}
+  // Note 212: Clicks on the backdrop or explicit close control dismiss the modal.
   else if(e.target===dialog||e.target.closest("[data-close]"))dialog.close();
 });
 
+// Note 213: Render initial markup before starting workers that may update status and analysis asynchronously.
 renderBoard();
+// Note 214: The live worker handles the current position and best-move panel.
 initEngine();
+// Note 215: The notation worker independently grades recorded moves in queue order.
 initNotationEngine();
+
+// Note 216: Startup is intentionally explicit, making the module's side effects easy to locate.
+// Note 217: Board rendering derives its first view from the standard Chess instance above.
+// Note 218: Worker initialization follows DOM setup so callbacks can safely update page elements.
+// Note 219: The two workers have separate responsibilities and can therefore be debugged independently.
+// Note 220: No user move is required before Stockfish begins evaluating the opening position.
+// Note 221: Later state changes reuse these workers instead of allocating a worker for every move.
+// Note 222: Event listeners are registered once, while render functions may run many times.
+// Note 223: This keeps transient UI updates separate from the durable move and FEN history.
+// Note 224: Imported games enter the same render and grading flow as moves played on the board.
+// Note 225: Review statistics are derived from grades rather than stored as duplicate mutable totals.
+// Note 226: User-facing feedback is written into existing elements so screen-reader regions stay stable.
+// Note 227: The module ends after startup wiring; later behavior is driven by browser events and workers.
+// Note 228: These boundaries make it easier to follow input, state updates, analysis, and presentation separately.

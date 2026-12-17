@@ -29,6 +29,7 @@
       <span class="engine-pill"><i id="engineDot"></i><span id="engineStatus">Engine not loaded</span></span>
       <button class="icon-button" id="flipBtn" title="Flip board (F)" aria-label="Flip board"><svg class="i"><use href="#i-flip"/></svg></button>
       <button class="icon-button" id="resetBtn" title="New game" aria-label="New game"><svg class="i"><use href="#i-reset"/></svg></button>
+      <button class="icon-button" id="settingsBtn" title="Settings" aria-label="Settings"><svg class="i"><use href="#i-reset"/></svg></button>
     </div>
   </header>
 
@@ -80,37 +81,55 @@
         <div id="pvLine" class="pv-line">Principal variation will appear here.</div>
       </section>
 
+      <section class="opening-row" aria-live="polite">
+        <span class="eyebrow">OPENING</span>
+        <strong id="openingName">Unclassified position</strong>
+      </section>
+
       <section id="liveFeedback" class="live-feedback" aria-label="Move feedback" aria-live="polite" aria-atomic="true">
         <span id="lfBadge" class="lf-badge" aria-hidden="true"></span>
         <div class="lf-text">
           <div class="lf-heading"><strong id="lfMove"></strong><em id="lfGrade"></em></div>
-          <p id="gradeExplanation" class="lf-explanation"></p>
         </div>
       </section>
 
       <section class="section-block moves-block">
         <div class="section-title"><h2>Move list</h2><span id="moveCount">0 moves</span></div>
+        <label class="variation-control" for="variationSelect">
+          <span>Line</span>
+          <select id="variationSelect" aria-label="Select variation"><option value="1">Main line</option></select>
+        </label>
         <div id="moveList" class="move-list"><p class="empty-state">Make a move to start your analysis.</p></div>
       </section>
 
-      <section class="section-block settings-block">
-        <label class="switch-row" for="feedbackToggle">
-          <span class="switch-text"><strong>Live move feedback</strong><small>Show each move's grade while you play</small></span>
-          <input id="feedbackToggle" class="switch" type="checkbox" checked>
-        </label>
-        <label class="setting-label" for="depthRange"><span>Analysis depth</span><strong id="depthValue">12</strong></label>
-        <div class="settings-row">
-          <input id="depthRange" type="range" min="8" max="20" value="12">
-          <button id="analyzeBtn" class="secondary-button"><svg class="i"><use href="#i-reset"/></svg>Analyze</button>
-        </div>
+      <section class="ai-explanation" aria-labelledby="aiExplanationTitle" aria-live="polite">
+        <div class="ai-explanation-heading"><span class="coach-icon"><svg class="i"><use href="#i-spark"/></svg></span><h2 id="aiExplanationTitle">AI explanation</h2></div>
+        <p id="gradeExplanation">Make a move to get a position-specific explanation.</p>
       </section>
-
-      <div class="coach-placeholder">
-        <span class="coach-icon"><svg class="i"><use href="#i-spark"/></svg></span>
-        <div><strong>AI coach coming next</strong><p>Engine findings turned into clear explanations and spoken feedback.</p></div>
-      </div>
     </aside>
   </main>
+
+  <dialog id="settingsDialog" class="settings-dialog">
+    <form id="settingsForm" method="dialog">
+      <div class="settings-dialog-heading"><div><span class="eyebrow">PREFERENCES</span><h2>Settings</h2></div><button id="settingsCloseBtn" class="tool-button" type="button" aria-label="Close settings">✕</button></div>
+      <label class="setting-label" for="depthRange"><span>Analysis depth</span><strong id="depthValue">12</strong></label>
+      <input id="depthRange" class="settings-depth" type="range" min="8" max="20" value="12">
+      <label class="switch-row" for="feedbackToggle">
+        <span class="switch-text"><strong>Live move grades</strong><small>Show the grade for the selected move</small></span>
+        <input id="feedbackToggle" class="switch" type="checkbox" checked>
+      </label>
+      <label class="switch-row" for="voiceToggle">
+        <span class="switch-text"><strong>Speak explanations</strong><small>Read new AI explanations aloud</small></span>
+        <input id="voiceToggle" class="switch" type="checkbox">
+      </label>
+      <label class="setting-label" for="voiceSelect"><span>Voice</span></label>
+      <select id="voiceSelect" class="voice-select"><option value="">System default</option></select>
+      <div class="settings-dialog-actions">
+        <button id="testVoiceBtn" class="secondary-button" type="button">Test voice</button>
+        <button id="analyzeBtn" class="primary-button" type="button">Analyze</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="pgnDialog" class="pgn-dialog">
     <form id="pgnForm" method="dialog">
